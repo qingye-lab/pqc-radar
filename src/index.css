@@ -358,25 +358,6 @@ summary {
   width: 32px;
 }
 
-.site-nav-sep {
-  width: 1px;
-  height: 14px;
-  background: var(--border-strong);
-  flex: none;
-}
-
-.site-nav-external {
-  gap: 3px;
-  color: var(--fg-3);
-}
-
-@media (max-width: 639px) {
-  .site-nav-sep,
-  .site-nav-external {
-    display: none;
-  }
-}
-
 .main-content {
   flex: 1;
   padding-block: clamp(32px, 5vw, 62px) 68px;

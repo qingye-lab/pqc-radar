@@ -12,7 +12,7 @@ const QUESTIONS = [
   },
   {
     title: '评分是怎么来的？',
-    answer: `满分 100 分。传输协议 ${SCORE_WEIGHTS.protocol} 分、密钥交换 ${SCORE_WEIGHTS.key_exchange} 分、密码套件 ${SCORE_WEIGHTS.cipher} 分、探针证书校验 ${SCORE_WEIGHTS.cert_trust} 分、Chrome CA 迁移 ${SCORE_WEIGHTS.chrome_ca} 分、网站公钥 ${SCORE_WEIGHTS.cert_key} 分。标准提供技术依据，量子锁定义本工具的分值和评级。严重短板会限制总分，详情展示实测值、扣分、封顶原因和评分版本。`,
+    answer: `满分 100 分。传输协议 ${SCORE_WEIGHTS.protocol} 分、密钥交换 ${SCORE_WEIGHTS.key_exchange} 分、密码套件 ${SCORE_WEIGHTS.cipher} 分、探针证书校验 ${SCORE_WEIGHTS.cert_trust} 分、网站证书公钥 ${SCORE_WEIGHTS.cert_key} 分。Chrome CA 迁移只影响评级上限。标准提供技术依据，量子锁定义分值和评级。最终分取分项合计与评级上限中的较低值。`,
     sources: [
       { label: 'TLS 安全建议', url: 'https://www.rfc-editor.org/info/rfc9325/' },
       { label: 'TLS 1.2 废弃组', url: 'https://datatracker.ietf.org/doc/html/rfc10015' },

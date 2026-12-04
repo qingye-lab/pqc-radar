@@ -1,4 +1,4 @@
-import { ArrowRight, ArrowUpRight, Loader2, Moon, Sun, X } from 'lucide-react';
+import { ArrowRight, Loader2, Moon, Sun, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BattleStage } from './components/BattleStage';
 import { LeaderboardPanel, type LeaderboardFilter } from './components/LeaderboardPanel';
@@ -10,7 +10,6 @@ import { ToastBanner, type ToastState } from './components/Toast';
 import { track, trackPageView, type EventMap } from './lib/analytics';
 import { checkDomain } from './lib/api';
 import { rankingDayEnd, rankingDayStart, type LeaderboardResponse } from './shared/leaderboard';
-import { ITOOLS_BASE_URL, PERSONAL_SITE_URL } from './shared/links';
 import type { ProbeResult } from './shared/types';
 
 type AppMode = 'single' | 'battle';
@@ -423,27 +422,6 @@ export default function App() {
               对比
             </button>
             <a href="#leaderboard">实测榜</a>
-            <span className="site-nav-sep" aria-hidden="true" />
-            <a
-              href={ITOOLS_BASE_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="site-nav-external"
-              onClick={() => track('outbound_click', { target: 'tools_yanqing_li', placement: 'header' })}
-            >
-              工具站
-              <ArrowUpRight size={13} aria-hidden="true" />
-            </a>
-            <a
-              href={PERSONAL_SITE_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="site-nav-external"
-              onClick={() => track('outbound_click', { target: 'yanqing_li', placement: 'header' })}
-            >
-              个人站
-              <ArrowUpRight size={13} aria-hidden="true" />
-            </a>
             <button
               type="button"
               onClick={toggleTheme}

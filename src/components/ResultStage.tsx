@@ -243,14 +243,13 @@ export function ResultStage({
                     <div><dt>密码套件</dt><dd translate="no">{result.cipher.standardName}</dd></div>
                     <div><dt>ALPN</dt><dd translate="no">{result.alpn ?? '未协商'}</dd></div>
                     <div><dt>连接 IP</dt><dd translate="no">{result.resolvedIp}</dd></div>
-                    <div><dt>证书公钥</dt><dd translate="no">{leaf?.publicKeyDetail ?? '未知'}</dd></div>
+                    <div><dt>网站证书公钥</dt><dd translate="no">{leaf?.publicKeyDetail ?? '未知'}</dd></div>
                     <div><dt>证书到期</dt><dd>{leaf ? formatCheckedAt(leaf.validTo) : '未知'}</dd></div>
                   </dl>
                   <p className="diagnosis-total">
-                    原始 {verdict.rawScore} / 100
-                    {verdict.score < verdict.rawScore && (
-                      <span> · 评级调整 −{verdict.rawScore - verdict.score} · 最终 {verdict.score} / 100</span>
-                    )}
+                    {verdict.score < verdict.rawScore
+                      ? `分项合计 ${verdict.rawScore} / 100 · 封顶后 ${verdict.score} / 100`
+                      : `总分 ${verdict.score} / 100`}
                   </p>
                   <ol className="diagnosis-list">
                     {verdict.scoreBreakdown.map((item) => (
@@ -260,9 +259,11 @@ export function ResultStage({
                           <p>{item.reason}</p>
                           {item.fix && <p>{item.fix}</p>}
                         </div>
-                        <span className="diagnosis-score" data-status={item.status}>
-                          {item.id === 'grade_cap' ? item.deduction : `${item.earned} / ${item.max}`}
-                        </span>
+                        {item.id !== 'grade_cap' && (
+                          <span className="diagnosis-score" data-status={item.status}>
+                            {item.id === 'chrome_ca' ? '评级条件' : `${item.earned} / ${item.max}`}
+                          </span>
+                        )}
                       </li>
                     ))}
                   </ol>

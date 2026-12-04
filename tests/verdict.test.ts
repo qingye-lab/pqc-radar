@@ -187,18 +187,18 @@ describe('evaluateVerdict grading & transparent score breakdown (S / A / B / C /
     expect(verdict.authIssueKind).toBe('hostname_mismatch');
     expect(verdict.badgeText).toBe('域名与证书不匹配');
     expect(verdict.suggestedDomain).toBe('www.lao17.com');
-    expect(verdict.rawScore).toBe(69);
+    expect(verdict.rawScore).toBe(65);
     expect(verdict.score).toBe(54);
 
     const byId = Object.fromEntries(verdict.scoreBreakdown.map((i) => [i.id, i]));
     expect(byId.protocol.earned).toBe(20);
     expect(byId.key_exchange.deduction).toBe(-12);
     expect(byId.cipher.earned).toBe(15);
-    expect(byId.cert_trust.deduction).toBe(-12);
+    expect(byId.cert_trust.deduction).toBe(-20);
     expect(byId.cert_trust.reason).toContain('*.lao17.com');
     expect(byId.cert_trust.reason).toContain('lao17.com');
     expect(byId.cert_key.deduction).toBe(-3);
-    expect(byId.grade_cap.deduction).toBe(-15);
+    expect(byId.grade_cap.deduction).toBe(-11);
 
     // A hostname mismatch takes priority over crypto migration advice.
     expect(verdict.recommendations[0]).toContain('lao17.com');
@@ -288,11 +288,12 @@ describe('scoring against current standards and Chrome transition', () => {
     const pending = evaluateVerdict(input, before);
     const effective = evaluateVerdict(input, at);
 
-    expect([pending.grade, pending.score, pending.scoringVersion]).toEqual(['A', 89, '2026-12']);
-    expect([effective.grade, effective.score, effective.scoringVersion]).toEqual(['C', 54, '2026-12+chrome-2027-03-15']);
-    expect(pending.scoreBreakdown.find(({ id }) => id === 'chrome_ca')).toMatchObject({ earned: 4, observed: '待迁移 · Affected issuer' });
-    expect(effective.scoreBreakdown.find(({ id }) => id === 'chrome_ca')).toMatchObject({ earned: 0, observed: '命中停信规则 · Affected issuer' });
-    expect(effective.scoreBreakdown.find(({ id }) => id === 'cert_trust')?.earned).toBe(12);
+    expect([pending.grade, pending.score, pending.scoringVersion]).toEqual(['A', 89, '2026-12.1']);
+    expect([effective.grade, effective.score, effective.scoringVersion]).toEqual(['C', 54, '2026-12.1+chrome-2027-03-15']);
+    expect(pending.scoreBreakdown.find(({ id }) => id === 'chrome_ca')).toMatchObject({ deduction: 0, max: 0, observed: '待迁移 · Affected issuer' });
+    expect(effective.scoreBreakdown.find(({ id }) => id === 'chrome_ca')).toMatchObject({ deduction: 0, max: 0, observed: '命中停信规则 · Affected issuer' });
+    expect(effective.scoreBreakdown.find(({ id }) => id === 'cert_trust')?.earned).toBe(20);
+    expect([pending.rawScore, effective.rawScore]).toEqual([100, 100]);
     assertBreakdownMath(pending);
     assertBreakdownMath(effective);
   });
@@ -306,14 +307,14 @@ describe('scoring against current standards and Chrome transition', () => {
     const verdict = evaluateVerdict(input, at);
     expect([verdict.grade, verdict.score]).toEqual(['S', 97]);
     expect(verdict.scoreBreakdown.find(({ id }) => id === 'cert_key')?.earned).toBe(12);
-    expect(verdict.scoreBreakdown.find(({ id }) => id === 'chrome_ca')?.earned).toBe(8);
+    expect(verdict.scoreBreakdown.find(({ id }) => id === 'chrome_ca')?.status).toBe('pass');
     assertBreakdownMath(verdict);
   });
 
   it('records insufficient CA evidence when the observed chain lacks the root', () => {
     const verdict = evaluateVerdict(makeInput({ chain: [makeCert()] }), at);
     expect(verdict.grade).toBe('A');
-    expect(verdict.scoreBreakdown.find(({ id }) => id === 'chrome_ca')).toMatchObject({ earned: 4, observed: 'CA 信息不全' });
+    expect(verdict.scoreBreakdown.find(({ id }) => id === 'chrome_ca')).toMatchObject({ deduction: 0, observed: 'CA 信息不全' });
     assertBreakdownMath(verdict);
   });
 

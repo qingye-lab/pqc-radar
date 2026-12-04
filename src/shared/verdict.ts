@@ -207,7 +207,7 @@ function scoreCertificateTrust(
 
   if (kind === 'ok') {
     if (leaf && leaf.daysRemaining <= 7) {
-      return score(9, `通过 · 剩 ${leaf.daysRemaining} 天`, '证书通过探针校验，有效期已接近结束。', '检查 ACME 自动续期并确认新证书已生效。');
+      return score(SCORE_WEIGHTS.cert_trust - 3, `通过 · 剩 ${leaf.daysRemaining} 天`, '证书通过探针校验，有效期已接近结束。', '检查 ACME 自动续期并确认新证书已生效。');
     }
     return score(SCORE_WEIGHTS.cert_trust, '通过', '本次连接通过探针信任库和域名校验。');
   }
@@ -243,28 +243,30 @@ function certificateCurve(cert: CertInfo): 256 | 384 | 521 | null {
   return null;
 }
 
-function scoreChromeCa(chain: CertInfo[], observedAt: number) {
+function checkChromeCa(chain: CertInfo[], observedAt: number) {
   const authorities = chain.filter((cert) => cert.role !== 'leaf');
   const affected = authorities.filter((cert) => certificateCurve(cert) === 256);
-  const score = (earned: number, observed: string, reason: string, fix?: string) =>
-    points('chrome_ca', 'Chrome CA 迁移', earned, observed, reason, fix);
+  const finding = (status: ScoreBreakdownItem['status'], observed: string, reason: string, fix?: string): ScoreBreakdownItem => ({
+    id: 'chrome_ca', label: 'Chrome CA 签发链', status, observed, reason, fix,
+    max: 0, earned: 0, deduction: 0,
+  });
 
   if (affected.length) {
     const active = observedAt >= CHROME_P256_CA_EFFECTIVE_AT;
-    return score(
-      active ? 0 : 4,
+    return finding(
+      active ? 'fail' : 'deduct',
       `${active ? '命中停信规则' : '待迁移'} · ${affected.map((cert) => cert.subjectCN).join('、')}`,
       active
         ? '观测链包含 ECDSA P-256 CA，已到 Google 公告的停信日期。Chrome 的实际结果取决于它选用的证书链。'
-        : '观测链包含 ECDSA P-256 CA，命中 Chrome 计划于 2027 年 3 月 15 日实施的停信规则。',
+        : '签发链包含 ECDSA P-256 CA。Chrome 计划自 2027 年 3 月 15 日起停止默认信任这类 CA。',
       '联系 CA 或托管商换发并部署新的链，再核对 Chrome 实际选择的证书链。',
     );
   }
   if (!authorities.some((cert) => cert.role === 'root') || authorities.some((cert) =>
     cert.publicKeyType === 'Unknown' || (cert.publicKeyType === 'ECDSA' && certificateCurve(cert) === null))) {
-    return score(4, 'CA 信息不全', '探针未获得完整可判读的 CA 证书，无法确认这条链是否涉及 P-256 CA。', '在 Chrome 中检查实际采用的根 CA 和中间 CA。');
+    return finding('deduct', 'CA 信息不全', '探针未获得完整可判读的 CA 证书，无法确认这条链是否涉及 P-256 CA。', '在 Chrome 中检查实际采用的根 CA 和中间 CA。');
   }
-  return score(SCORE_WEIGHTS.chrome_ca, '观测链未见 P-256 CA', '本次取得的 CA 证书未命中 Google 公告所列的 P-256 规则。');
+  return finding('pass', '观测链未见 P-256 CA', '本次取得的 CA 证书未命中 Google 公告所列的 P-256 规则。');
 }
 
 function isWeakRsaCertificate(cert: CertInfo): boolean {
@@ -274,7 +276,7 @@ function isWeakRsaCertificate(cert: CertInfo): boolean {
 function scoreLeafKey(leaf?: CertInfo) {
   const key = leaf?.publicKeyDetail ?? '未知';
   const score = (earned: number, reason: string, fix?: string) =>
-    points('cert_key', '网站证书公钥', earned, key, reason, fix);
+    points('cert_key', '网站证书公钥（叶证书）', earned, key, reason, fix);
 
   if (!leaf) return score(0, '未读取到网站证书公钥。');
   if (isWeakRsaCertificate(leaf)) {
@@ -302,7 +304,7 @@ export function evaluateVerdict(input: VerdictInput, observedAt = Date.now()): V
   const exchange = scoreKeyExchange(input, cipher);
   const suite = scoreCipher(cipher);
   const trust = scoreCertificateTrust(input, authIssueKind, leaf, suggestedDomain);
-  const chromeCa = scoreChromeCa(input.chain, observedAt);
+  const chromeCa = checkChromeCa(input.chain, observedAt);
   const leafKey = scoreLeafKey(leaf);
   const breakdown = [transport, exchange, suite, trust, chromeCa, leafKey];
   const rawScore = breakdown.reduce((total, item) => total + item.earned, 0);
