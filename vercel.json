@@ -3,6 +3,7 @@
   "framework": "vite",
   "buildCommand": "pnpm build",
   "outputDirectory": "dist",
+  "regions": ["sin1"],
   "functions": {
     "api/check.ts": {
       "maxDuration": 10
