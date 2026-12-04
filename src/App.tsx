@@ -1,4 +1,4 @@
-import { ArrowRight, Loader2, Moon, Sun, X } from 'lucide-react';
+import { ArrowRight, Globe, Loader2, Moon, Sun, X } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { BattleStage } from './components/BattleStage';
 import { LeaderboardPanel, type LeaderboardFilter } from './components/LeaderboardPanel';
@@ -9,9 +9,10 @@ import { ResultStage, ResultStageSkeleton, type DetailTab } from './components/R
 import { ToastBanner, type ToastState } from './components/Toast';
 import { track, trackPageView, type EventMap } from './lib/analytics';
 import { checkDomain } from './lib/api';
+import { localizeProbeError, useI18n } from './lib/i18n';
 import { PERSONAL_SITE_DOMAIN } from './lib/links';
 import { rankingDayEnd, rankingDayStart, type LeaderboardResponse } from './shared/leaderboard';
-import type { ProbeResult } from './shared/types';
+import type { ProbeError, ProbeResult } from './shared/types';
 
 const PosterModal = lazy(() =>
   import('./components/PosterModal').then((m) => ({ default: m.PosterModal }))
@@ -19,6 +20,7 @@ const PosterModal = lazy(() =>
 
 type AppMode = 'single' | 'battle';
 type ThemeMode = 'light' | 'dark';
+type ScanError = { kind: 'empty' } | { kind: 'probe'; response: ProbeError };
 
 const DEFAULT_DOMAIN = PERSONAL_SITE_DOMAIN;
 const DEFAULT_RIVAL_DOMAIN = DEFAULT_DOMAIN === 'github.com' ? 'cloudflare.com' : 'github.com';
@@ -51,6 +53,10 @@ function parseFilterParam(raw: string | null): LeaderboardFilter {
 }
 
 export default function App() {
+  const { locale, t, toggleLocale } = useI18n();
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+
   const [theme, setTheme] = useState<ThemeMode>(() =>
     typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark'
       ? 'dark'
@@ -61,7 +67,7 @@ export default function App() {
   const [scanning, setScanning] = useState(false);
   const scanRequest = useRef<AbortController | null>(null);
   const [result, setResult] = useState<ProbeResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<ScanError | null>(null);
   const [activeTab, setActiveTab] = useState<DetailTab | null>(() =>
     typeof window !== 'undefined'
       ? parseTabParam(new URLSearchParams(window.location.search).get('tab'))
@@ -204,7 +210,7 @@ export default function App() {
     ) => {
       const cleaned = targetDomain.trim();
       if (!cleaned) {
-        setError(`请输入公网域名，例如 ${DEFAULT_DOMAIN}`);
+        setError({ kind: 'empty' });
         inputRef.current?.focus();
         return;
       }
@@ -240,7 +246,7 @@ export default function App() {
           });
         }
         if (source === 'rescan' || response.code === 'RATE_LIMITED') {
-          showToast(response.error, 'error');
+          showToast(localizeProbeError(response, localeRef.current), 'error');
         }
         if (response.code === 'RATE_LIMITED' && response.retryAfterSec) {
           setRescanRetryAfter({
@@ -249,7 +255,7 @@ export default function App() {
             at: Date.now(),
           });
         }
-        setError(response.error);
+        setError({ kind: 'probe', response });
         if (source !== 'rescan') {
           inputRef.current?.focus();
         }
@@ -423,9 +429,15 @@ export default function App() {
     []
   );
 
+  const errorMessage = error
+    ? error.kind === 'empty'
+      ? t.scan.emptyDomainError(DEFAULT_DOMAIN)
+      : localizeProbeError(error.response, locale)
+    : null;
+
   return (
     <div className="site">
-      <a href="#main-content" className="skip-link">跳至主内容</a>
+      <a href="#main-content" className="skip-link">{t.nav.skipToMain}</a>
 
       <header className="site-header">
         <div className="site-frame header-inner">
@@ -438,30 +450,41 @@ export default function App() {
             }}
           >
             <span className="brand-mark" aria-hidden="true" />
-            <span>量子锁</span>
+            <span>{t.nav.brand}</span>
           </button>
 
-          <nav className="site-nav" aria-label="主导航">
+          <nav className="site-nav" aria-label={t.nav.primaryAria}>
             <button
               type="button"
               aria-current={mode === 'single' ? 'page' : undefined}
               onClick={() => handleSwitchMode('single')}
             >
-              检测
+              {t.nav.check}
             </button>
             <button
               type="button"
               aria-current={mode === 'battle' ? 'page' : undefined}
               onClick={() => handleSwitchMode('battle')}
             >
-              对比
+              {t.nav.compare}
             </button>
-            <a href="#leaderboard">实测榜</a>
+            <a href="#leaderboard">{t.nav.leaderboard}</a>
+            <button
+              type="button"
+              onClick={toggleLocale}
+              className="lang-toggle"
+              aria-label={t.nav.switchLanguageAria}
+              title={t.nav.switchLanguageAria}
+              lang={locale === 'zh' ? 'en' : 'zh-CN'}
+            >
+              <Globe size={15} aria-hidden="true" />
+              <span>{t.nav.switchLanguageLabel}</span>
+            </button>
             <button
               type="button"
               onClick={toggleTheme}
               className="theme-toggle"
-              aria-label={theme === 'light' ? '切换深色主题' : '切换浅色主题'}
+              aria-label={theme === 'light' ? t.nav.switchToDark : t.nav.switchToLight}
             >
               {theme === 'light' ? (
                 <Moon size={17} aria-hidden="true" />
@@ -479,11 +502,11 @@ export default function App() {
             <section className="scan-intro" aria-labelledby="scan-title">
               <div className="scan-intro-copy">
                 <h1 id="scan-title" className="page-title">
-                  网站支持<br />后量子加密吗？
+                  {t.scan.titleLine1}<br />{t.scan.titleLine2}
                 </h1>
 
                 <form onSubmit={handleFormSubmit} className="scan-form">
-                  <label htmlFor="domain-input" className="sr-only">要检测的公网域名</label>
+                  <label htmlFor="domain-input" className="sr-only">{t.scan.inputLabel}</label>
                   <div className="scan-input">
                     <input
                       id="domain-input"
@@ -500,8 +523,8 @@ export default function App() {
                         setDomainInput(e.target.value);
                         setError(null);
                       }}
-                      aria-invalid={Boolean(error)}
-                      aria-describedby={error ? 'domain-error' : undefined}
+                      aria-invalid={Boolean(errorMessage)}
+                      aria-describedby={errorMessage ? 'domain-error' : undefined}
                       placeholder="example.com"
                     />
                     {domainInput && (
@@ -512,14 +535,14 @@ export default function App() {
                           setError(null);
                           inputRef.current?.focus();
                         }}
-                        aria-label="清空域名输入"
+                        aria-label={t.scan.clearInputAria}
                       >
                         <X size={16} aria-hidden="true" />
                       </button>
                     )}
                   </div>
                   <button type="submit" disabled={scanning} className="scan-submit">
-                    {scanning ? '检测中' : '检测'}
+                    {scanning ? t.scan.checking : t.scan.check}
                     {scanning ? (
                       <Loader2 size={17} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
                     ) : (
@@ -528,10 +551,10 @@ export default function App() {
                   </button>
                 </form>
 
-                {error && <p id="domain-error" className="scan-error" role="alert">{error}</p>}
+                {errorMessage && <p id="domain-error" className="scan-error" role="alert">{errorMessage}</p>}
 
                 <div className="domain-examples">
-                  <span>试测</span>
+                  <span>{t.scan.tryLabel}</span>
                   {QUICK_DOMAINS.map((domain) => (
                     <button
                       key={domain}
@@ -546,7 +569,7 @@ export default function App() {
                 </div>
               </div>
 
-              <figure className="signal-figure" aria-label="TLS 1.3 密钥交换轨道示意">
+              <figure className="signal-figure" aria-label={t.scan.signalAria}>
                 <div className="signal-grid" aria-hidden="true" />
                 <div className="signal-orbits" aria-hidden="true">
                   {[1, 2, 3, 4, 5].map((ring) => <i key={ring} style={{ '--ring': ring } as React.CSSProperties} />)}

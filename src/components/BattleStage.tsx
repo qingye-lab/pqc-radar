@@ -2,11 +2,12 @@ import { ArrowLeftRight, ArrowRight, Loader2, Share2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { track, type EventMap } from '../lib/analytics';
 import { checkDomain } from '../lib/api';
-import { certificateStatus, certificateValidity, formatCheckedAt, keyExchangeStatus, keyExchangeType } from '../lib/report';
+import { localizeProbeError, useI18n } from '../lib/i18n';
 import { PERSONAL_SITE_DOMAIN } from '../lib/links';
+import { certificateStatus, certificateValidity, formatCheckedAt, keyExchangeStatus, keyExchangeType } from '../lib/report';
 import { BATTLE_PRESETS } from '../shared/presets';
-import type { ProbeResult } from '../shared/types';
-import { compareBattle } from '../shared/verdict';
+import type { ProbeError, ProbeResult } from '../shared/types';
+import { compareBattle, localizeVerdict } from '../shared/verdict';
 import { ResultStageSkeleton } from './ResultStage';
 
 interface BattleStageProps {
@@ -20,6 +21,10 @@ interface BattleStageProps {
 }
 
 type Side = 'left' | 'right';
+type BattleError =
+  | { side: Side; kind: 'empty' }
+  | { side: Side; kind: 'single'; domain: string; response: ProbeError }
+  | { side: 'left'; kind: 'both'; leftDomain: string; leftResponse: ProbeError; rightDomain: string; rightResponse: ProbeError };
 
 function updateComparisonUrl(first: string, second: string): string | null {
   try {
@@ -34,7 +39,6 @@ function updateComparisonUrl(first: string, second: string): string | null {
   }
 }
 
-
 export function BattleStage({
   initialLeft,
   initialRight,
@@ -44,9 +48,12 @@ export function BattleStage({
   onResults,
   onUrlSync,
 }: BattleStageProps) {
+  const { locale, t } = useI18n();
+  const b = t.battle;
+
   const [inputs, setInputs] = useState({ left: initialLeft, right: initialRight });
   const [results, setResults] = useState<[ProbeResult, ProbeResult] | null>(null);
-  const [error, setError] = useState<{ side: Side; message: string } | null>(null);
+  const [error, setError] = useState<BattleError | null>(null);
   const [loading, setLoading] = useState(false);
   const leftRef = useRef<HTMLInputElement>(null);
   const rightRef = useRef<HTMLInputElement>(null);
@@ -60,15 +67,15 @@ export function BattleStage({
       source: EventMap['battle_run']['source'] = 'form'
     ) => {
       const a = left.trim();
-      const b = right.trim();
+      const rhs = right.trim();
 
-      function showError(side: Side, message: string) {
-        setError({ side, message });
-        (side === 'left' ? leftRef : rightRef).current?.focus();
+      function showError(next: BattleError) {
+        setError(next);
+        (next.side === 'left' ? leftRef : rightRef).current?.focus();
       }
 
-      if (!a || !b) {
-        showError(!a ? 'left' : 'right', '请输入两个公网域名。');
+      if (!a || !rhs) {
+        showError({ side: !a ? 'left' : 'right', kind: 'empty' });
         return;
       }
 
@@ -77,10 +84,10 @@ export function BattleStage({
       request.current = controller;
       setLoading(true);
       setError(null);
-      setInputs({ left: a, right: b });
+      setInputs({ left: a, right: rhs });
 
       const options = { signal: controller.signal, record };
-      const [first, second] = await Promise.all([checkDomain(a, options), checkDomain(b, options)]);
+      const [first, second] = await Promise.all([checkDomain(a, options), checkDomain(rhs, options)]);
       if (controller.signal.aborted) return;
 
       request.current = null;
@@ -94,7 +101,14 @@ export function BattleStage({
           outcome: rateLimited ? 'rate_limited' : 'error',
           error_code: rateLimited ? 'RATE_LIMITED' : first.code,
         });
-        showError('left', `${a}：${first.error}；${b}：${second.error}`);
+        showError({
+          side: 'left',
+          kind: 'both',
+          leftDomain: a,
+          leftResponse: first,
+          rightDomain: rhs,
+          rightResponse: second,
+        });
         return;
       }
       if (!first.ok) {
@@ -103,7 +117,7 @@ export function BattleStage({
           outcome: first.code === 'RATE_LIMITED' ? 'rate_limited' : 'error',
           error_code: first.code,
         });
-        showError('left', `${a}：${first.error}`);
+        showError({ side: 'left', kind: 'single', domain: a, response: first });
         return;
       }
       if (!second.ok) {
@@ -112,7 +126,7 @@ export function BattleStage({
           outcome: second.code === 'RATE_LIMITED' ? 'rate_limited' : 'error',
           error_code: second.code,
         });
-        showError('right', `${b}：${second.error}`);
+        showError({ side: 'right', kind: 'single', domain: rhs, response: second });
         return;
       }
 
@@ -149,28 +163,41 @@ export function BattleStage({
     }
   };
 
-  const comparison = results ? compareBattle(results[0], results[1]) : null;
-  const rows = results && [
-    { label: '评分版本', values: results.map(({ verdict }) => verdict.scoringVersion) },
-    { label: '检测评分', values: results.map(({ verdict }) => `${verdict.grade} · ${verdict.score} / 100`) },
-    { label: '密钥交换组', values: results.map(({ keyExchange }) => keyExchange.name) },
-    { label: '交换类型', values: results.map(keyExchangeType) },
-    { label: '协议', values: results.map(({ protocol }) => protocol) },
-    { label: 'ALPN', values: results.map(({ alpn }) => alpn ?? '未协商') },
-    { label: '密码套件', values: results.map(({ cipher }) => cipher.standardName) },
-    { label: '证书校验', values: results.map(certificateStatus) },
-    { label: 'Chrome CA 迁移', values: results.map(({ verdict }) => verdict.scoreBreakdown.find(({ id }) => id === 'chrome_ca')?.observed ?? '未知') },
-    { label: '证书有效期', values: results.map(certificateValidity) },
-    { label: '证书公钥', values: results.map(({ chain }) => chain[0]?.publicKeyDetail ?? '未知') },
-    { label: '握手耗时', values: results.map(({ latencyMs }) => `${latencyMs} ms`) },
-    { label: '连接 IP', values: results.map(({ resolvedIp }) => resolvedIp) },
-    { label: '检测时间', values: results.map(({ checkedAt }) => formatCheckedAt(checkedAt)) },
+  const errorMessage = error
+    ? error.kind === 'empty'
+      ? b.emptyError
+      : error.kind === 'single'
+        ? locale === 'en'
+          ? `${error.domain}: ${localizeProbeError(error.response, locale)}`
+          : `${error.domain}：${localizeProbeError(error.response, locale)}`
+        : locale === 'en'
+          ? `${error.leftDomain}: ${localizeProbeError(error.leftResponse, locale)}; ${error.rightDomain}: ${localizeProbeError(error.rightResponse, locale)}`
+          : `${error.leftDomain}：${localizeProbeError(error.leftResponse, locale)}；${error.rightDomain}：${localizeProbeError(error.rightResponse, locale)}`
+    : null;
+
+  const localizedVerdicts = results ? results.map((res) => localizeVerdict(res, locale)) : null;
+  const comparison = results ? compareBattle(results[0], results[1], locale) : null;
+  const rows = results && localizedVerdicts && [
+    { label: b.rows.scoringVersion, values: localizedVerdicts.map((v) => v.scoringVersion) },
+    { label: b.rows.score, values: localizedVerdicts.map((v) => `${v.grade} · ${v.score} / 100`) },
+    { label: b.rows.keyExchange, values: results.map(({ keyExchange }) => keyExchange.name) },
+    { label: b.rows.exchangeType, values: results.map((r) => keyExchangeType(r, locale)) },
+    { label: b.rows.protocol, values: results.map(({ protocol }) => protocol) },
+    { label: b.rows.alpn, values: results.map(({ alpn }) => alpn ?? b.notNegotiated) },
+    { label: b.rows.cipher, values: results.map(({ cipher }) => cipher.standardName) },
+    { label: b.rows.certValidation, values: results.map((r) => certificateStatus(r, locale)) },
+    { label: b.rows.chromeCa, values: localizedVerdicts.map((v) => v.scoreBreakdown.find(({ id }) => id === 'chrome_ca')?.observed ?? b.unknown) },
+    { label: b.rows.certValidity, values: results.map((r) => certificateValidity(r, locale)) },
+    { label: b.rows.publicKey, values: results.map(({ chain }) => chain[0]?.publicKeyDetail ?? b.unknown) },
+    { label: b.rows.handshake, values: results.map(({ latencyMs }) => `${latencyMs} ms`) },
+    { label: b.rows.connectedIp, values: results.map(({ resolvedIp }) => resolvedIp) },
+    { label: b.rows.checkedAt, values: results.map(({ checkedAt }) => formatCheckedAt(checkedAt, locale)) },
   ];
 
   return (
     <div className="scan-workspace">
       <section aria-labelledby="comparison-title">
-        <h1 id="comparison-title" className="page-title">双域对比</h1>
+        <h1 id="comparison-title" className="page-title">{b.title}</h1>
         <form
           className="compare-form"
           onSubmit={(event) => {
@@ -183,7 +210,7 @@ export function BattleStage({
               key={side}
               id={`battle-${side}-input`}
               ref={side === 'left' ? leftRef : rightRef}
-              aria-label={side === 'left' ? '第一个域名' : '第二个域名'}
+              aria-label={side === 'left' ? b.firstDomainAria : b.secondDomainAria}
               aria-invalid={error?.side === side}
               aria-describedby={error?.side === side ? 'battle-error' : undefined}
               type="text"
@@ -203,22 +230,22 @@ export function BattleStage({
           <button
             type="button"
             disabled={loading}
-            aria-label="互换域名"
+            aria-label={b.swapAria}
             className="compare-swap"
             onClick={swapDomains}
           >
             <ArrowLeftRight size={18} aria-hidden="true" />
           </button>
           <button type="submit" disabled={loading} className="scan-submit">
-            {loading ? '检测中' : '对比'}
+            {loading ? b.checking : b.compare}
             {loading ? (
               <Loader2 size={17} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
             ) : <ArrowRight size={18} aria-hidden="true" />}
           </button>
         </form>
-        {error && <p id="battle-error" className="scan-error" role="alert">{error.message}</p>}
+        {errorMessage && <p id="battle-error" className="scan-error" role="alert">{errorMessage}</p>}
         <div className="domain-examples compare-examples">
-          <span>试测</span>
+          <span>{b.tryLabel}</span>
           {BATTLE_PRESETS.map(({ left, right }) => (
             <button key={`${left}-${right}`} type="button" disabled={loading} onClick={() => void runBattle(left, right, true, 'preset')} translate="no">
               {left} / {right}
@@ -231,7 +258,7 @@ export function BattleStage({
       {results && rows && comparison && (
         <section className="report animate-fade-up" aria-labelledby="comparison-result" aria-busy={loading}>
           <div className="comparison-heading">
-            <h2 id="comparison-result" className="sr-only">检测结果</h2>
+            <h2 id="comparison-result" className="sr-only">{b.resultSrTitle}</h2>
             <p className="comparison-verdict">
               <strong>{comparison.headline}</strong>
               <span> · {comparison.subline}</span>
@@ -244,8 +271,8 @@ export function BattleStage({
                 {results.map((result, index) => (
                   <th key={index} scope="col">
                     <span translate="no">{result.displayDomain}</span>
-                    <p data-pqc={result.keyExchange.isPostQuantum}>{keyExchangeStatus(result)}</p>
-                    {!result.authorized && <p className="report-issue">证书校验未通过</p>}
+                    <p data-pqc={result.keyExchange.isPostQuantum}>{keyExchangeStatus(result, locale)}</p>
+                    {!result.authorized && <p className="report-issue">{b.certInvalid}</p>}
                   </th>
                 ))}
               </tr>
@@ -262,7 +289,7 @@ export function BattleStage({
           <div className="report-bar report-bar-end">
             <button type="button" className="report-share-btn" onClick={() => onOpenBattlePoster(...results)}>
               <Share2 size={14} strokeWidth={1.85} aria-hidden="true" />
-              <span>分享</span>
+              <span>{b.share}</span>
             </button>
           </div>
         </section>

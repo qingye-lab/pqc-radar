@@ -25,6 +25,7 @@ const ALLOWED_KEYS = new Set([
   'tab',
   'value',
   'theme',
+  'locale',
   'target',
   'placement',
   'mode',
@@ -76,6 +77,9 @@ export interface EventMap {
   };
   readonly theme_change: {
     readonly theme: 'light' | 'dark';
+  };
+  readonly locale_change: {
+    readonly locale: 'zh' | 'en';
   };
   readonly outbound_click: {
     readonly target: OutboundTarget;

@@ -1,7 +1,8 @@
 import { ArrowUpRight } from 'lucide-react';
 import { track, type OutboundTarget } from '../lib/analytics';
+import { useI18n } from '../lib/i18n';
 import { ITOOLS_BASE_URL, ITOOLS_DOMAIN, PERSONAL_SITE_DOMAIN, PERSONAL_SITE_URL } from '../lib/links';
-import { QINGYE_TOOLS } from '../shared/presets';
+import { getQingyeTools } from '../shared/presets';
 
 const TOOL_TARGETS: Record<string, OutboundTarget> = {
   '/pqc': 'tools_pqc',
@@ -10,6 +11,9 @@ const TOOL_TARGETS: Record<string, OutboundTarget> = {
 };
 
 export function QingyeFooter() {
+  const { locale, t } = useI18n();
+  const tools = getQingyeTools(locale);
+
   return (
     <footer className="site-frame site-footer">
       <div className="site-footer-sites">
@@ -20,7 +24,7 @@ export function QingyeFooter() {
           className="inline-flex min-h-[36px] items-center gap-1"
           onClick={() => track('outbound_click', { target: 'yanqing_li', placement: 'footer' })}
         >
-          <span>个人站</span>
+          <span>{t.footer.personalSite}</span>
           <span className="site-footer-host" translate="no">{PERSONAL_SITE_DOMAIN}</span>
           <ArrowUpRight size={13} aria-hidden="true" />
         </a>
@@ -32,13 +36,13 @@ export function QingyeFooter() {
           className="inline-flex min-h-[36px] items-center gap-1"
           onClick={() => track('outbound_click', { target: 'tools_yanqing_li', placement: 'footer' })}
         >
-          <span>青野工具</span>
+          <span>{t.footer.qingyeTools}</span>
           <span className="site-footer-host" translate="no">{ITOOLS_DOMAIN}</span>
           <ArrowUpRight size={13} aria-hidden="true" />
         </a>
       </div>
-      <nav className="flex flex-wrap items-center gap-x-4" aria-label="相关工具">
-        {QINGYE_TOOLS.map((tool) => (
+      <nav className="flex flex-wrap items-center gap-x-4" aria-label={t.footer.relatedToolsAria}>
+        {tools.map((tool) => (
           <a
             key={tool.path}
             href={`${ITOOLS_BASE_URL}${tool.path}`}

@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import './index.css';
+import { I18nProvider } from './lib/i18n';
 
 // 发版后旧页面引用的分块可能已不存在：刷新一次取新版本，一分钟内不重复刷新。
 window.addEventListener('vite:preloadError', (event) => {
@@ -18,6 +19,8 @@ window.addEventListener('vite:preloadError', (event) => {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App />
+    <I18nProvider>
+      <App />
+    </I18nProvider>
   </StrictMode>
 );

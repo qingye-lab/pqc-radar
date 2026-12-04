@@ -1,5 +1,6 @@
+import type { Locale } from '../shared/locale';
 import type { CertInfo, Grade, ProbeResult, ScoreBreakdownItem } from '../shared/types';
-import { chromeCaGate, compareBattle } from '../shared/verdict';
+import { chromeCaGate, compareBattle, localizeVerdict } from '../shared/verdict';
 import {
   certificateStatus,
   certificateValidity,
@@ -56,11 +57,23 @@ const SANS =
 const MONO =
   '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "PingFang SC", "Noto Sans SC", monospace';
 
-const ROLE_LABEL: Record<CertInfo['role'], string> = {
-  leaf: '叶证书',
-  intermediate: '中间 CA',
-  root: '根证书',
+const ROLE_LABELS: Record<Locale, Record<CertInfo['role'], string>> = {
+  zh: {
+    leaf: '叶证书',
+    intermediate: '中间 CA',
+    root: '根证书',
+  },
+  en: {
+    leaf: 'Leaf',
+    intermediate: 'Interm.',
+    root: 'Root',
+  },
 };
+
+function withLocalizedVerdict(result: ProbeResult, locale: Locale): ProbeResult {
+  if (locale === 'zh') return result;
+  return { ...result, verdict: localizeVerdict(result, locale) };
+}
 
 function gradeColor(grade: Grade, palette: PosterPalette): string {
   switch (grade) {
@@ -235,6 +248,7 @@ interface PosterLayout {
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
   palette: PosterPalette;
+  locale: Locale;
   margin: number;
   right: number;
 }
@@ -247,6 +261,7 @@ function startPoster(
   topBarY: number,
   brandSize: number,
   tagSize: number,
+  locale: Locale,
 ): PosterLayout {
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -264,7 +279,7 @@ function startPoster(
 
   ctx.fillStyle = palette.ink;
   ctx.font = `650 ${brandSize}px ${SANS}`;
-  ctx.fillText('量子锁', margin, topBarY);
+  ctx.fillText(locale === 'en' ? 'Quantum Lock' : '量子锁', margin, topBarY);
 
   ctx.fillStyle = palette.muted;
   ctx.font = `500 ${tagSize}px ${MONO}`;
@@ -272,7 +287,7 @@ function startPoster(
   ctx.fillText('HTTPS / PQC', right, topBarY);
   ctx.textAlign = 'left';
 
-  return { canvas, ctx, palette, margin, right };
+  return { canvas, ctx, palette, locale, margin, right };
 }
 
 function rule(
@@ -388,10 +403,14 @@ function drawFooter(
   fitLine(ctx, note, margin, textY, right - margin);
 }
 
-function warningLine(result: ProbeResult): { text: string; colorKey: 'err' | 'warn' } | null {
+function warningLine(
+  result: ProbeResult,
+  locale: Locale,
+): { text: string; colorKey: 'err' | 'warn' } | null {
+  const en = locale === 'en';
   const parts: string[] = [];
-  if (!result.authorized) parts.push('证书校验未通过');
-  if (result.pqcIntolerant) parts.push('后量子握手回退经典');
+  if (!result.authorized) parts.push(en ? 'Certificate validation failed' : '证书校验未通过');
+  if (result.pqcIntolerant) parts.push(en ? 'Fell back to classical handshake' : '后量子握手回退经典');
   if (parts.length === 0) return null;
   return {
     text: parts.join(' · '),
@@ -399,31 +418,42 @@ function warningLine(result: ProbeResult): { text: string; colorKey: 'err' | 'wa
   };
 }
 
-function formatScoreValue(item: ScoreBreakdownItem): string {
+function formatScoreValue(item: ScoreBreakdownItem, locale: Locale): string {
   if (item.id === 'grade_cap') return `${item.earned}`;
-  if (item.id === 'chrome_ca') return `门槛${chromeCaGate(item)}`;
+  if (item.id === 'chrome_ca') {
+    return locale === 'en' ? `Gate ${chromeCaGate(item, 'en')}` : `门槛${chromeCaGate(item, 'zh')}`;
+  }
   return `${item.earned} / ${item.max}`;
 }
 
-function formatScoreTotal(result: ProbeResult): string {
+function formatScoreTotal(result: ProbeResult, locale: Locale): string {
   const { score, rawScore } = result.verdict;
-  return score < rawScore
-    ? `分项 ${rawScore} · 封顶 ${score} / 100`
-    : `${score} / 100`;
+  if (score < rawScore) {
+    return locale === 'en'
+      ? `Raw ${rawScore} · Cap ${score} / 100`
+      : `分项 ${rawScore} · 封顶 ${score} / 100`;
+  }
+  return `${score} / 100`;
 }
 
 function formatCertDays(
   daysRemaining: number,
   palette: PosterPalette,
+  locale: Locale,
 ): { text: string; color: string } {
-  if (!Number.isFinite(daysRemaining)) return { text: '未知', color: palette.muted };
+  const en = locale === 'en';
+  if (!Number.isFinite(daysRemaining)) return { text: en ? 'Unknown' : '未知', color: palette.muted };
   if (daysRemaining < 0) {
-    return { text: `已过期 ${Math.abs(daysRemaining)} 天`, color: palette.err };
+    return {
+      text: en ? `Expired ${Math.abs(daysRemaining)}d` : `已过期 ${Math.abs(daysRemaining)} 天`,
+      color: palette.err,
+    };
   }
+  const text = en ? `${daysRemaining}d left` : `剩 ${daysRemaining} 天`;
   if (daysRemaining <= 14) {
-    return { text: `剩 ${daysRemaining} 天`, color: palette.warn };
+    return { text, color: palette.warn };
   }
-  return { text: `剩 ${daysRemaining} 天`, color: palette.secondary };
+  return { text, color: palette.secondary };
 }
 
 function selectChainCerts(chain: CertInfo[]): Array<{ index: number; cert: CertInfo }> {
@@ -438,29 +468,38 @@ function selectChainCerts(chain: CertInfo[]): Array<{ index: number; cert: CertI
   ];
 }
 
-function chromeCaObserved(result: ProbeResult): string {
-  return result.verdict.scoreBreakdown.find((item) => item.id === 'chrome_ca')?.observed ?? '未知';
+function chromeCaObserved(result: ProbeResult, locale: Locale): string {
+  return result.verdict.scoreBreakdown.find((item) => item.id === 'chrome_ca')?.observed
+    ?? (locale === 'en' ? 'Unknown' : '未知');
 }
 
 function protocolWithAlpn(result: ProbeResult): string {
   return result.alpn ? `${result.protocol} · ${result.alpn}` : result.protocol;
 }
 
-function singleSpecs(result: ProbeResult): Array<{ label: string; value: string }> {
+function singleSpecs(result: ProbeResult, locale: Locale): Array<{ label: string; value: string }> {
+  const en = locale === 'en';
   return [
     {
-      label: '密钥交换组 · 类型',
-      value: `${result.keyExchange.name} · ${keyExchangeType(result)}`,
+      label: en ? 'Key Exchange · Type' : '密钥交换组 · 类型',
+      value: `${result.keyExchange.name} · ${keyExchangeType(result, locale)}`,
     },
-    { label: '协议 / ALPN', value: protocolWithAlpn(result) },
-    { label: '密码套件', value: result.cipher.standardName },
+    { label: en ? 'Protocol / ALPN' : '协议 / ALPN', value: protocolWithAlpn(result) },
+    { label: en ? 'Cipher Suite' : '密码套件', value: result.cipher.standardName },
     {
-      label: '站点证书',
-      value: `${certificateStatus(result)} · ${certificateValidity(result)}`,
+      label: en ? 'Site Certificate' : '站点证书',
+      value: `${certificateStatus(result, locale)} · ${certificateValidity(result, locale)}`,
     },
-    { label: '叶证书公钥', value: result.chain[0]?.publicKeyDetail ?? '未知' },
-    { label: '连接 IP / 耗时', value: `${result.resolvedIp} · ${result.latencyMs} ms` },
+    { label: en ? 'Leaf Public Key' : '叶证书公钥', value: result.chain[0]?.publicKeyDetail ?? (en ? 'Unknown' : '未知') },
+    { label: en ? 'Connected IP / Latency' : '连接 IP / 耗时', value: `${result.resolvedIp} · ${result.latencyMs} ms` },
   ];
+}
+
+function singleFooterNote(result: ProbeResult, locale: Locale): string {
+  const checked = formatCheckedAt(result.checkedAt, locale);
+  return locale === 'en'
+    ? `Checked ${checked} · Scoring ${result.verdict.scoringVersion}`
+    : `${checked} 实测 · 评分 ${result.verdict.scoringVersion}`;
 }
 
 function drawSpecsGridCard(
@@ -515,19 +554,20 @@ function drawBreakdownSection(
   maxBottom: number,
   compact: boolean,
 ): number {
-  const { ctx, palette } = layout;
+  const { ctx, palette, locale } = layout;
+  const en = locale === 'en';
   const titleSize = compact ? 21 : 25;
   const totalSize = compact ? 16.5 : 20;
   const headerBaseline = y + titleSize;
 
   ctx.fillStyle = palette.ink;
   ctx.font = `650 ${titleSize}px ${SANS}`;
-  ctx.fillText('评分依据', x, headerBaseline);
+  ctx.fillText(en ? 'Breakdown' : '评分依据', x, headerBaseline);
 
   ctx.fillStyle = palette.secondary;
   ctx.font = `600 ${totalSize}px ${MONO}`;
   ctx.textAlign = 'right';
-  fitLine(ctx, formatScoreTotal(result), x + width, headerBaseline, width - 140);
+  fitLine(ctx, formatScoreTotal(result, locale), x + width, headerBaseline, width - 140);
   ctx.textAlign = 'left';
 
   const cardTop = headerBaseline + (compact ? 15 : 18);
@@ -538,7 +578,7 @@ function drawBreakdownSection(
     drawCard(ctx, palette, x, cardTop, width, emptyH, 10);
     ctx.fillStyle = palette.muted;
     ctx.font = `500 ${compact ? 16 : 19}px ${SANS}`;
-    ctx.fillText('暂无评分明细', x + 22, cardTop + emptyH / 2 + 6);
+    ctx.fillText(en ? 'No breakdown data' : '暂无评分明细', x + 22, cardTop + emptyH / 2 + 6);
     return cardTop + emptyH;
   }
 
@@ -583,7 +623,7 @@ function drawBreakdownSection(
     drawDot(ctx, x + padX + dotR, line1Y - Math.round(labelSize * 0.33), dotR, tone);
 
     // Right-aligned score
-    const scoreText = formatScoreValue(item);
+    const scoreText = formatScoreValue(item, locale);
     ctx.font = `600 ${scoreSize}px ${MONO}`;
     const scoreW = ctx.measureText(scoreText).width;
     ctx.fillStyle = tone;
@@ -640,16 +680,21 @@ function drawCertChainSection(
   maxBottom: number,
   compact: boolean,
 ): number {
-  const { ctx, palette } = layout;
+  const { ctx, palette, locale } = layout;
+  const en = locale === 'en';
+  const roleLabel = ROLE_LABELS[locale];
+  const unknownText = en ? 'Unknown' : '未知';
   const titleSize = compact ? 20 : 25;
   const statusSize = compact ? 15.5 : 19;
   const headerBaseline = y + titleSize;
 
   ctx.fillStyle = palette.ink;
   ctx.font = `650 ${titleSize}px ${SANS}`;
-  ctx.fillText('证书链', x, headerBaseline);
+  ctx.fillText(en ? 'Certificate Chain' : '证书链', x, headerBaseline);
 
-  const authText = `${result.chain.length} 级 · ${result.authorized ? '信任校验通过' : '校验未通过'}`;
+  const authText = en
+    ? `${result.chain.length} certs · ${result.authorized ? 'Trusted' : 'Failed'}`
+    : `${result.chain.length} 级 · ${result.authorized ? '信任校验通过' : '校验未通过'}`;
   const authColor = result.authorized ? palette.ok : palette.err;
   ctx.font = `600 ${statusSize}px ${SANS}`;
   const authW = ctx.measureText(authText).width;
@@ -667,7 +712,7 @@ function drawCertChainSection(
     drawCard(ctx, palette, x, cardTop, width, emptyH, 10);
     ctx.fillStyle = palette.muted;
     ctx.font = `500 ${compact ? 16 : 19}px ${SANS}`;
-    ctx.fillText('未获取到 X.509 证书链', x + 22, cardTop + emptyH / 2 + 6);
+    ctx.fillText(en ? 'No X.509 certificate chain received' : '未获取到 X.509 证书链', x + 22, cardTop + emptyH / 2 + 6);
     return cardTop + emptyH;
   }
 
@@ -701,24 +746,30 @@ function drawCertChainSection(
 
     ctx.fillStyle = palette.secondary;
     ctx.font = `550 ${compact ? 14.5 : 17.5}px ${SANS}`;
-    ctx.fillText(ROLE_LABEL[cert.role], x + padX + (compact ? 26 : 32), line1Y);
+    ctx.fillText(roleLabel[cert.role], x + padX + (compact ? 26 : 32), line1Y);
 
     // Subject CN + Issuer
     ctx.fillStyle = palette.ink;
     ctx.font = `600 ${compact ? 15.5 : 19.5}px ${MONO}`;
-    fitLine(ctx, cert.subjectCN || '未知', subjectX, line1Y, subjectMaxW);
+    fitLine(ctx, cert.subjectCN || unknownText, subjectX, line1Y, subjectMaxW);
 
     ctx.fillStyle = palette.muted;
     ctx.font = `450 ${compact ? 13.5 : 15.5}px ${SANS}`;
-    fitLine(ctx, `签发：${cert.issuerO || cert.issuerCN || '未知'}`, subjectX, line2Y, subjectMaxW);
+    fitLine(
+      ctx,
+      `${en ? 'Issuer: ' : '签发：'}${cert.issuerO || cert.issuerCN || unknownText}`,
+      subjectX,
+      line2Y,
+      subjectMaxW,
+    );
 
     // Right side: public key + days remaining
     ctx.textAlign = 'right';
     ctx.fillStyle = palette.ink;
     ctx.font = `550 ${compact ? 14.5 : 17.5}px ${MONO}`;
-    fitLine(ctx, cert.publicKeyDetail || '未知', x + width - padX, line1Y, rightColW);
+    fitLine(ctx, cert.publicKeyDetail || unknownText, x + width - padX, line1Y, rightColW);
 
-    const days = formatCertDays(cert.daysRemaining, palette);
+    const days = formatCertDays(cert.daysRemaining, palette, locale);
     ctx.fillStyle = days.color;
     ctx.font = `550 ${compact ? 13.5 : 15.5}px ${MONO}`;
     fitLine(ctx, days.text, x + width - padX, line2Y, rightColW);
@@ -729,10 +780,13 @@ function drawCertChainSection(
 }
 
 function renderSingleSummary(
-  result: ProbeResult,
+  rawResult: ProbeResult,
   orientation: PosterOrientation,
   theme: PosterTheme,
+  locale: Locale,
 ): HTMLCanvasElement {
+  const result = withLocalizedVerdict(rawResult, locale);
+  const en = locale === 'en';
   const tall = orientation === 'portrait';
   const layout = startPoster(
     tall ? 1080 : 1200,
@@ -742,10 +796,11 @@ function renderSingleSummary(
     tall ? 90 : 66,
     tall ? 34 : 30,
     tall ? 21 : 19,
+    locale,
   );
   const { canvas, ctx, palette, margin, right } = layout;
   const contentW = right - margin;
-  const warn = warningLine(result);
+  const warn = warningLine(result, locale);
 
   if (tall) {
     drawSignal(layout, margin, 126, contentW, 210, 10);
@@ -763,7 +818,7 @@ function renderSingleSummary(
     drawDot(ctx, margin + 7, statusY - 10, 6, isPqc ? palette.ok : palette.muted);
     ctx.fillStyle = isPqc ? palette.ok : palette.secondary;
     ctx.font = `550 32px ${SANS}`;
-    fitLine(ctx, keyExchangeStatus(result), margin + 24, statusY, leftW - 24);
+    fitLine(ctx, keyExchangeStatus(result, locale), margin + 24, statusY, leftW - 24);
 
     if (warn) {
       ctx.fillStyle = palette[warn.colorKey];
@@ -773,10 +828,10 @@ function renderSingleSummary(
 
     // 2×2 Summary Metrics
     const summaryMetrics = [
-      { label: '密钥交换组', value: result.keyExchange.name },
-      { label: '协议 / ALPN', value: protocolWithAlpn(result) },
-      { label: '站点证书', value: `${certificateStatus(result)} · ${certificateValidity(result)}` },
-      { label: '握手耗时', value: `${result.latencyMs} ms` },
+      { label: en ? 'Key Exchange' : '密钥交换组', value: result.keyExchange.name },
+      { label: en ? 'Protocol / ALPN' : '协议 / ALPN', value: protocolWithAlpn(result) },
+      { label: en ? 'Site Certificate' : '站点证书', value: `${certificateStatus(result, locale)} · ${certificateValidity(result, locale)}` },
+      { label: en ? 'Handshake' : '握手耗时', value: `${result.latencyMs} ms` },
     ];
     const colW = contentW / 2;
     const firstRowY = 648;
@@ -817,7 +872,7 @@ function renderSingleSummary(
 
     drawFooter(
       layout,
-      `${formatCheckedAt(result.checkedAt)} 实测 · 评分 ${result.verdict.scoringVersion}`,
+      singleFooterNote(result, locale),
       82,
       22,
     );
@@ -842,7 +897,7 @@ function renderSingleSummary(
   drawDot(ctx, margin + 6, statusY - 8, 5.5, isPqc ? palette.ok : palette.muted);
   ctx.fillStyle = isPqc ? palette.ok : palette.secondary;
   ctx.font = `550 26px ${SANS}`;
-  fitLine(ctx, keyExchangeStatus(result), margin + 20, statusY, domainW - 20);
+  fitLine(ctx, keyExchangeStatus(result, locale), margin + 20, statusY, domainW - 20);
 
   if (warn) {
     ctx.fillStyle = palette[warn.colorKey];
@@ -851,10 +906,10 @@ function renderSingleSummary(
   }
 
   const summaryMetrics = [
-    { label: '密钥交换组', value: result.keyExchange.name },
-    { label: '协议 / ALPN', value: protocolWithAlpn(result) },
-    { label: '站点证书', value: `${certificateStatus(result)} · ${certificateValidity(result)}` },
-    { label: '握手耗时', value: `${result.latencyMs} ms` },
+    { label: en ? 'Key Exchange' : '密钥交换组', value: result.keyExchange.name },
+    { label: en ? 'Protocol / ALPN' : '协议 / ALPN', value: protocolWithAlpn(result) },
+    { label: en ? 'Site Certificate' : '站点证书', value: `${certificateStatus(result, locale)} · ${certificateValidity(result, locale)}` },
+    { label: en ? 'Handshake' : '握手耗时', value: `${result.latencyMs} ms` },
   ];
   const colW = contentW / 2;
   summaryMetrics.forEach((metric, index) => {
@@ -886,7 +941,7 @@ function renderSingleSummary(
 
   drawFooter(
     layout,
-    `${formatCheckedAt(result.checkedAt)} 实测 · 评分 ${result.verdict.scoringVersion}`,
+    singleFooterNote(result, locale),
     46,
     18,
   );
@@ -894,16 +949,18 @@ function renderSingleSummary(
 }
 
 function renderSingleDetailed(
-  result: ProbeResult,
+  rawResult: ProbeResult,
   orientation: PosterOrientation,
   theme: PosterTheme,
+  locale: Locale,
 ): HTMLCanvasElement {
+  const result = withLocalizedVerdict(rawResult, locale);
   const tall = orientation === 'portrait';
-  const warn = warningLine(result);
+  const warn = warningLine(result, locale);
 
   if (tall) {
     // Detailed Portrait (1080 × 1560)
-    const layout = startPoster(1080, 1560, theme, 58, 66, 30, 19);
+    const layout = startPoster(1080, 1560, theme, 58, 66, 30, 19, locale);
     const { canvas, ctx, palette, margin, right } = layout;
     const contentW = right - margin;
     rule(layout, margin, 86, right);
@@ -921,7 +978,7 @@ function renderSingleDetailed(
     drawDot(ctx, margin + 6, statusY - 8, 5.5, isPqc ? palette.ok : palette.muted);
     ctx.fillStyle = isPqc ? palette.ok : palette.secondary;
     ctx.font = `550 25px ${SANS}`;
-    fitLine(ctx, keyExchangeStatus(result), margin + 20, statusY, leftW - 20);
+    fitLine(ctx, keyExchangeStatus(result, locale), margin + 20, statusY, leftW - 20);
 
     if (warn) {
       ctx.fillStyle = palette[warn.colorKey];
@@ -932,7 +989,7 @@ function renderSingleDetailed(
     // Technical Specs Grid (2 cols × 3 rows)
     const specsBottom = drawSpecsGridCard(
       layout,
-      singleSpecs(result),
+      singleSpecs(result, locale),
       margin,
       264,
       contentW,
@@ -969,7 +1026,7 @@ function renderSingleDetailed(
 
     drawFooter(
       layout,
-      `${formatCheckedAt(result.checkedAt)} 实测 · 评分 ${result.verdict.scoringVersion}`,
+      singleFooterNote(result, locale),
       42,
       19,
     );
@@ -977,7 +1034,7 @@ function renderSingleDetailed(
   }
 
   // Detailed Landscape (1440 × 860): 2-Column Editorial Layout
-  const layout = startPoster(1440, 860, theme, 48, 52, 26, 17);
+  const layout = startPoster(1440, 860, theme, 48, 52, 26, 17, locale);
   const { canvas, ctx, palette, margin, right } = layout;
   rule(layout, margin, 70, right);
 
@@ -1009,7 +1066,7 @@ function renderSingleDetailed(
   drawDot(ctx, margin + 5, statusY - 7, 5, isPqc ? palette.ok : palette.muted);
   ctx.fillStyle = isPqc ? palette.ok : palette.secondary;
   ctx.font = `550 20px ${SANS}`;
-  fitLine(ctx, keyExchangeStatus(result), margin + 17, statusY, domainW - 17);
+  fitLine(ctx, keyExchangeStatus(result, locale), margin + 17, statusY, domainW - 17);
 
   if (warn) {
     ctx.fillStyle = palette[warn.colorKey];
@@ -1020,7 +1077,7 @@ function renderSingleDetailed(
   // Left Column — 2. Technical Specs Card (2 cols × 3 rows)
   const specsBottom = drawSpecsGridCard(
     layout,
-    singleSpecs(result),
+    singleSpecs(result, locale),
     margin,
     222,
     leftW,
@@ -1045,40 +1102,52 @@ function renderSingleDetailed(
 
   drawFooter(
     layout,
-    `${formatCheckedAt(result.checkedAt)} 实测 · 评分 ${result.verdict.scoringVersion}`,
+    singleFooterNote(result, locale),
     26,
     16,
   );
   return canvas;
 }
 
-const BATTLE_SUMMARY_ROWS: ReadonlyArray<{ label: string; value: (r: ProbeResult) => string }> = [
-  { label: '密钥交换组', value: (r) => r.keyExchange.name },
-  { label: '协议 / ALPN', value: protocolWithAlpn },
-  { label: '站点证书', value: (r) => `${certificateStatus(r)} · ${certificateValidity(r)}` },
-  { label: '握手耗时', value: (r) => `${r.latencyMs} ms` },
-];
+function battleSummaryRows(locale: Locale): ReadonlyArray<{ label: string; value: (r: ProbeResult) => string }> {
+  const en = locale === 'en';
+  return [
+    { label: en ? 'Key Exchange' : '密钥交换组', value: (r) => r.keyExchange.name },
+    { label: en ? 'Protocol / ALPN' : '协议 / ALPN', value: protocolWithAlpn },
+    { label: en ? 'Certificate' : '站点证书', value: (r) => `${certificateStatus(r, locale)} · ${certificateValidity(r, locale)}` },
+    { label: en ? 'Handshake' : '握手耗时', value: (r) => `${r.latencyMs} ms` },
+  ];
+}
 
-const BATTLE_DETAILED_ROWS: ReadonlyArray<{ label: string; value: (r: ProbeResult) => string }> = [
-  { label: '密钥交换组', value: (r) => r.keyExchange.name },
-  { label: '交换类型', value: keyExchangeType },
-  { label: '协议 / ALPN', value: protocolWithAlpn },
-  { label: '密码套件', value: (r) => r.cipher.standardName },
-  { label: '站点证书', value: (r) => `${certificateStatus(r)} · ${certificateValidity(r)}` },
-  { label: 'Chrome CA', value: chromeCaObserved },
-  { label: '叶证书公钥', value: (r) => r.chain[0]?.publicKeyDetail ?? '未知' },
-  { label: '证书链级数', value: (r) => `${r.chain.length} 级` },
-  { label: '连接 IP', value: (r) => r.resolvedIp },
-  { label: '握手耗时', value: (r) => `${r.latencyMs} ms` },
-];
+function battleDetailedRows(locale: Locale): ReadonlyArray<{ label: string; value: (r: ProbeResult) => string }> {
+  const en = locale === 'en';
+  return [
+    { label: en ? 'Key Exchange' : '密钥交换组', value: (r) => r.keyExchange.name },
+    { label: en ? 'Exchange Type' : '交换类型', value: (r) => keyExchangeType(r, locale) },
+    { label: en ? 'Protocol / ALPN' : '协议 / ALPN', value: protocolWithAlpn },
+    { label: en ? 'Cipher Suite' : '密码套件', value: (r) => r.cipher.standardName },
+    { label: en ? 'Certificate' : '站点证书', value: (r) => `${certificateStatus(r, locale)} · ${certificateValidity(r, locale)}` },
+    { label: 'Chrome CA', value: (r) => chromeCaObserved(r, locale) },
+    { label: en ? 'Leaf Key' : '叶证书公钥', value: (r) => r.chain[0]?.publicKeyDetail ?? (en ? 'Unknown' : '未知') },
+    { label: en ? 'Chain Depth' : '证书链级数', value: (r) => (en ? `${r.chain.length} certs` : `${r.chain.length} 级`) },
+    { label: en ? 'Connected IP' : '连接 IP', value: (r) => r.resolvedIp },
+    { label: en ? 'Handshake' : '握手耗时', value: (r) => `${r.latencyMs} ms` },
+  ];
+}
 
-function battleFooterNote(left: ProbeResult, rightResult: ProbeResult): string {
-  const leftAt = formatCheckedAt(left.checkedAt);
-  const rightAt = formatCheckedAt(rightResult.checkedAt);
+function battleFooterNote(left: ProbeResult, rightResult: ProbeResult, locale: Locale): string {
+  const en = locale === 'en';
+  const leftAt = formatCheckedAt(left.checkedAt, locale);
+  const rightAt = formatCheckedAt(rightResult.checkedAt, locale);
   const version =
     left.verdict.scoringVersion === rightResult.verdict.scoringVersion
-      ? `评分 ${left.verdict.scoringVersion}`
-      : '两站评分版本不同';
+      ? (en ? `Scoring ${left.verdict.scoringVersion}` : `评分 ${left.verdict.scoringVersion}`)
+      : (en ? 'Different scoring versions' : '两站评分版本不同');
+  if (en) {
+    return leftAt === rightAt
+      ? `Checked ${leftAt} · ${version}`
+      : `Checked ${leftAt} / ${rightAt} · ${version}`;
+  }
   return leftAt === rightAt
     ? `${leftAt} 实测 · ${version}`
     : `实测时间 ${leftAt} / ${rightAt} · ${version}`;
@@ -1133,7 +1202,8 @@ function drawBattleSummaryCard(
   height: number,
   compact: boolean,
 ) {
-  const { ctx, palette } = layout;
+  const { ctx, palette, locale } = layout;
+  const en = locale === 'en';
   drawCard(ctx, palette, x, y, width, height, 10);
 
   const padX = compact ? 18 : 20;
@@ -1165,7 +1235,13 @@ function drawBattleSummaryCard(
     drawDot(ctx, x + padX + 4.5, startY - 5, 4.5, palette.ok);
     ctx.fillStyle = palette.ok;
     ctx.font = `550 ${compact ? 14.5 : 17}px ${SANS}`;
-    fitLine(ctx, '所有评分项均满分通过', x + padX + 17, startY, width - padX * 2 - 17);
+    fitLine(
+      ctx,
+      en ? 'All scored checks passed' : '所有评分项均满分通过',
+      x + padX + 17,
+      startY,
+      width - padX * 2 - 17,
+    );
 
     if (chromeCa) {
       drawDot(ctx, x + padX + 4.5, startY + lineGap - 5, 4.5, statusColor(chromeCa.status, palette));
@@ -1195,7 +1271,7 @@ function drawBattleSummaryCard(
     const tone = statusColor(item.status, palette);
     drawDot(ctx, x + padX + 4.5, lineY - 5, 4.5, tone);
 
-    const valText = formatScoreValue(item);
+    const valText = formatScoreValue(item, locale);
     ctx.font = `600 ${compact ? 13.5 : 15.5}px ${MONO}`;
     const valW = ctx.measureText(valText).width;
     ctx.fillStyle = tone;
@@ -1216,17 +1292,21 @@ function drawBattleSummaryCard(
 }
 
 function renderBattleSummary(
-  left: ProbeResult,
-  rightResult: ProbeResult,
+  rawLeft: ProbeResult,
+  rawRight: ProbeResult,
   orientation: PosterOrientation,
   theme: PosterTheme,
+  locale: Locale,
 ): HTMLCanvasElement {
+  const left = withLocalizedVerdict(rawLeft, locale);
+  const rightResult = withLocalizedVerdict(rawRight, locale);
   const tall = orientation === 'portrait';
-  const comparison = compareBattle(left, rightResult);
+  const comparison = compareBattle(left, rightResult, locale);
+  const summaryRows = battleSummaryRows(locale);
 
   if (tall) {
     // Battle Summary Portrait (1080 × 1350)
-    const layout = startPoster(1080, 1350, theme, 64, 86, 33, 21);
+    const layout = startPoster(1080, 1350, theme, 64, 86, 33, 21, locale);
     const { canvas, ctx, palette, margin, right } = layout;
     const contentW = right - margin;
 
@@ -1269,7 +1349,7 @@ function renderBattleSummary(
       drawDot(ctx, cx + 27, cardY + 150, 5, isPqc ? palette.ok : palette.muted);
       ctx.fillStyle = isPqc ? palette.ok : palette.secondary;
       ctx.font = `500 20px ${SANS}`;
-      fitLine(ctx, keyExchangeStatus(res), cx + 40, cardY + 157, cardW - 60);
+      fitLine(ctx, keyExchangeStatus(res, locale), cx + 40, cardY + 157, cardW - 60);
     });
 
     // 4-Row Core Comparison Table
@@ -1278,7 +1358,7 @@ function renderBattleSummary(
     const startY = 648;
     const rowGap = 136;
 
-    BATTLE_SUMMARY_ROWS.forEach(({ label, value }, row) => {
+    summaryRows.forEach(({ label, value }, row) => {
       const y = startY + row * rowGap;
       rule(layout, margin, y - 42, right);
       ctx.fillStyle = palette.muted;
@@ -1290,12 +1370,12 @@ function renderBattleSummary(
       fitLine(ctx, value(rightResult), margin + labelW + colW, y, colW - 12);
     });
 
-    drawFooter(layout, battleFooterNote(left, rightResult), 82, 22);
+    drawFooter(layout, battleFooterNote(left, rightResult, locale), 82, 22);
     return canvas;
   }
 
   // Battle Summary Landscape (1200 × 675)
-  const layout = startPoster(1200, 675, theme, 52, 58, 28, 18);
+  const layout = startPoster(1200, 675, theme, 52, 58, 28, 18, locale);
   const { canvas, ctx, palette, margin, right } = layout;
   const contentW = right - margin;
   rule(layout, margin, 76, right);
@@ -1336,10 +1416,10 @@ function renderBattleSummary(
     drawDot(ctx, statusX + 4, 226, 4.5, isPqc ? palette.ok : palette.muted);
     ctx.fillStyle = isPqc ? palette.ok : palette.secondary;
     ctx.font = `500 17px ${SANS}`;
-    fitLine(ctx, keyExchangeStatus(res), statusX + 15, 232, cx + colW - statusX - 28);
+    fitLine(ctx, keyExchangeStatus(res, locale), statusX + 15, 232, cx + colW - statusX - 28);
   });
 
-  BATTLE_SUMMARY_ROWS.forEach(({ label, value }, row) => {
+  summaryRows.forEach(({ label, value }, row) => {
     const y = 304 + row * 72;
     rule(layout, margin, y - 28, right);
     ctx.fillStyle = palette.muted;
@@ -1351,22 +1431,27 @@ function renderBattleSummary(
     fitLine(ctx, value(rightResult), margin + labelW + colW, y, colW - 12);
   });
 
-  drawFooter(layout, battleFooterNote(left, rightResult), 44, 18);
+  drawFooter(layout, battleFooterNote(left, rightResult, locale), 44, 18);
   return canvas;
 }
 
 function renderBattleDetailed(
-  left: ProbeResult,
-  rightResult: ProbeResult,
+  rawLeft: ProbeResult,
+  rawRight: ProbeResult,
   orientation: PosterOrientation,
   theme: PosterTheme,
+  locale: Locale,
 ): HTMLCanvasElement {
+  const left = withLocalizedVerdict(rawLeft, locale);
+  const rightResult = withLocalizedVerdict(rawRight, locale);
+  const en = locale === 'en';
   const tall = orientation === 'portrait';
-  const comparison = compareBattle(left, rightResult);
+  const comparison = compareBattle(left, rightResult, locale);
+  const detailedRows = battleDetailedRows(locale);
 
   if (tall) {
     // Battle Detailed Portrait (1080 × 1500)
-    const layout = startPoster(1080, 1500, theme, 58, 64, 30, 19);
+    const layout = startPoster(1080, 1500, theme, 58, 64, 30, 19, locale);
     const { canvas, ctx, palette, margin, right } = layout;
     const contentW = right - margin;
     rule(layout, margin, 84, right);
@@ -1404,20 +1489,20 @@ function renderBattleDetailed(
       drawDot(ctx, cx + 5, 314, 4.5, isPqc ? palette.ok : palette.muted);
       ctx.fillStyle = isPqc ? palette.ok : palette.secondary;
       ctx.font = `500 17.5px ${SANS}`;
-      fitLine(ctx, keyExchangeStatus(res), cx + 17, 320, colW - 28);
+      fitLine(ctx, keyExchangeStatus(res, locale), cx + 17, 320, colW - 28);
     });
 
     // 10-Row Comparison Table Card
     const tableY = 342;
     const rowH = 68;
-    const tableH = BATTLE_DETAILED_ROWS.length * rowH;
+    const tableH = detailedRows.length * rowH;
     drawCard(ctx, palette, margin, tableY, contentW, tableH, 10);
 
     const padX = 20;
     const innerLabelW = 152;
     const innerColW = (contentW - padX * 2 - innerLabelW) / 2;
 
-    BATTLE_DETAILED_ROWS.forEach(({ label, value }, row) => {
+    detailedRows.forEach(({ label, value }, row) => {
       const rowTop = tableY + row * rowH;
       if (row > 0) rule(layout, margin + padX, rowTop, right - padX, true);
       const baseline = rowTop + Math.round(rowH * 0.62);
@@ -1442,7 +1527,7 @@ function renderBattleDetailed(
     const summaryTitleY = tableY + tableH + 46;
     ctx.fillStyle = palette.ink;
     ctx.font = `650 22px ${SANS}`;
-    ctx.fillText('扣分与评级摘要', margin, summaryTitleY);
+    ctx.fillText(en ? 'Deductions & Grade Summary' : '扣分与评级摘要', margin, summaryTitleY);
 
     const cardY = summaryTitleY + 18;
     const cardGap = 20;
@@ -1451,12 +1536,12 @@ function renderBattleDetailed(
     drawBattleSummaryCard(layout, left, margin, cardY, cardW, cardH, false);
     drawBattleSummaryCard(layout, rightResult, margin + cardW + cardGap, cardY, cardW, cardH, false);
 
-    drawFooter(layout, battleFooterNote(left, rightResult), 40, 19);
+    drawFooter(layout, battleFooterNote(left, rightResult, locale), 40, 19);
     return canvas;
   }
 
   // Battle Detailed Landscape (1440 × 840)
-  const layout = startPoster(1440, 840, theme, 48, 50, 26, 17);
+  const layout = startPoster(1440, 840, theme, 48, 50, 26, 17, locale);
   const { canvas, ctx, palette, margin, right } = layout;
   const contentW = right - margin;
   rule(layout, margin, 68, right);
@@ -1498,20 +1583,20 @@ function renderBattleDetailed(
     drawDot(ctx, statusX + 4, 185, 4, isPqc ? palette.ok : palette.muted);
     ctx.fillStyle = isPqc ? palette.ok : palette.secondary;
     ctx.font = `500 15.5px ${SANS}`;
-    fitLine(ctx, keyExchangeStatus(res), statusX + 14, 190, cx + colW - statusX - 24);
+    fitLine(ctx, keyExchangeStatus(res, locale), statusX + 14, 190, cx + colW - statusX - 24);
   });
 
   // Spacious 10-Row Table Card
   const tableY = 202;
   const rowH = 40;
-  const tableH = BATTLE_DETAILED_ROWS.length * rowH;
+  const tableH = detailedRows.length * rowH;
   drawCard(ctx, palette, margin, tableY, contentW, tableH, 10);
 
   const padX = 20;
   const innerLabelW = 160;
   const innerColW = (contentW - padX * 2 - innerLabelW) / 2;
 
-  BATTLE_DETAILED_ROWS.forEach(({ label, value }, row) => {
+  detailedRows.forEach(({ label, value }, row) => {
     const rowTop = tableY + row * rowH;
     if (row > 0) rule(layout, margin + padX, rowTop, right - padX, true);
     const baseline = rowTop + Math.round(rowH * 0.66);
@@ -1540,7 +1625,7 @@ function renderBattleDetailed(
   drawBattleSummaryCard(layout, left, margin, cardY, cardW, cardH, true);
   drawBattleSummaryCard(layout, rightResult, margin + cardW + cardGap, cardY, cardW, cardH, true);
 
-  drawFooter(layout, battleFooterNote(left, rightResult), 24, 16);
+  drawFooter(layout, battleFooterNote(left, rightResult, locale), 24, 16);
   return canvas;
 }
 
@@ -1549,10 +1634,11 @@ export function renderSinglePosterCanvas(
   orientation: PosterOrientation,
   theme: PosterTheme,
   content: PosterContent,
+  locale: Locale = 'zh',
 ): HTMLCanvasElement {
   return content === 'detailed'
-    ? renderSingleDetailed(result, orientation, theme)
-    : renderSingleSummary(result, orientation, theme);
+    ? renderSingleDetailed(result, orientation, theme, locale)
+    : renderSingleSummary(result, orientation, theme, locale);
 }
 
 export function renderBattlePosterCanvas(
@@ -1561,10 +1647,11 @@ export function renderBattlePosterCanvas(
   orientation: PosterOrientation,
   theme: PosterTheme,
   content: PosterContent,
+  locale: Locale = 'zh',
 ): HTMLCanvasElement {
   return content === 'detailed'
-    ? renderBattleDetailed(left, rightResult, orientation, theme)
-    : renderBattleSummary(left, rightResult, orientation, theme);
+    ? renderBattleDetailed(left, rightResult, orientation, theme, locale)
+    : renderBattleSummary(left, rightResult, orientation, theme, locale);
 }
 
 export function posterBlob(canvas: HTMLCanvasElement): Promise<Blob> {

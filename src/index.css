@@ -306,6 +306,14 @@
   content: '';
 }
 
+.site-nav .lang-toggle {
+  justify-content: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+}
+
 .site-nav .theme-toggle {
   justify-content: center;
   width: 32px;
@@ -911,12 +919,37 @@
   }
 }
 
-@media (max-width: 400px) {
+@media (max-width: 480px) {
   .header-inner {
     min-height: 58px;
+    gap: 8px;
+  }
+  .site-brand {
+    font-size: 16px;
+    gap: 7px;
+  }
+  .brand-mark {
+    width: 19px;
+  }
+  .brand-mark::before {
+    inset: 3px;
+  }
+  .brand-mark::after {
+    inset: 6px;
   }
   .site-nav {
-    gap: 11px;
+    gap: 10px;
+    font-size: 12.5px;
+  }
+  .site-nav .theme-toggle {
+    width: 28px;
+  }
+}
+
+@media (max-width: 400px) {
+  .site-nav {
+    gap: 8px;
+    font-size: 12px;
   }
   .scan-form {
     min-height: 52px;

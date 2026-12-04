@@ -1,3 +1,4 @@
+import { useI18n, type Messages } from '../lib/i18n';
 import type { CertAuthIssueKind, CertInfo } from '../shared/types';
 
 interface CertChainFlowProps {
@@ -8,64 +9,43 @@ interface CertChainFlowProps {
   domain?: string;
 }
 
-const ROLE_LABEL: Record<CertInfo['role'], string> = {
-  leaf: '叶证书',
-  intermediate: '中间 CA',
-  root: '根证书',
-};
-
 function renderAuthStatusLabel(
+  t: Messages['chain'],
+  locale: 'zh' | 'en',
   authorized: boolean,
   authorizationError: string | null,
   authIssueKind?: CertAuthIssueKind
 ) {
   if (authorized) {
-    return '系统根信任链与域名匹配均通过';
+    return t.authOk;
   }
   const code = authorizationError || 'UNTRUSTED';
+  const wrap = (label: string) =>
+    locale === 'en' ? (
+      <>
+        {label} (<span translate="no">{code}</span>)
+      </>
+    ) : (
+      <>
+        {label}（<span translate="no">{code}</span>）
+      </>
+    );
+
   switch (authIssueKind) {
     case 'hostname_mismatch':
-      return (
-        <>
-          证书链受系统根信任，但主机名不匹配（<span translate="no">{code}</span>）
-        </>
-      );
+      return wrap(t.authMismatch);
     case 'incomplete_chain':
-      return (
-        <>
-          缺少中间证书链（<span translate="no">{code}</span>）
-        </>
-      );
+      return wrap(t.authIncomplete);
     case 'expired':
-      return (
-        <>
-          站点证书已过期（<span translate="no">{code}</span>）
-        </>
-      );
+      return wrap(t.authExpired);
     case 'not_yet_valid':
-      return (
-        <>
-          站点证书尚未生效（<span translate="no">{code}</span>）
-        </>
-      );
+      return wrap(t.authNotYetValid);
     case 'self_signed':
-      return (
-        <>
-          自签名证书，未被公共 CA 信任（<span translate="no">{code}</span>）
-        </>
-      );
+      return wrap(t.authSelfSigned);
     case 'revoked':
-      return (
-        <>
-          证书已被吊销（<span translate="no">{code}</span>）
-        </>
-      );
+      return wrap(t.authRevoked);
     default:
-      return (
-        <>
-          证书校验未通过（<span translate="no">{code}</span>）
-        </>
-      );
+      return wrap(t.authOther);
   }
 }
 
@@ -76,15 +56,18 @@ export function CertChainFlow({
   authIssueKind,
   domain,
 }: CertChainFlowProps) {
+  const { locale, t } = useI18n();
+  const c = t.chain;
+
   if (chain.length === 0) {
-    return <p className="text-sm text-[var(--fg-2)]">未获取到 X.509 证书链。</p>;
+    return <p className="text-sm text-[var(--fg-2)]">{c.empty}</p>;
   }
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
         <span className="text-[var(--fg-2)]">
-          共 <span className="font-mono-tabular">{chain.length}</span> 级证书链
+          {c.count(chain.length)}
         </span>
         <span
           className="inline-flex items-center gap-1.5 font-medium"
@@ -95,7 +78,7 @@ export function CertChainFlow({
             className="w-1.5 h-1.5 rounded-full shrink-0"
             style={{ backgroundColor: authorized ? 'var(--ok)' : 'var(--err)' }}
           />
-          <span>{renderAuthStatusLabel(authorized, authorizationError, authIssueKind)}</span>
+          <span>{renderAuthStatusLabel(c, locale, authorized, authorizationError, authIssueKind)}</span>
         </span>
       </div>
 
@@ -114,7 +97,7 @@ export function CertChainFlow({
             >
               <div className="sm:col-span-2 flex items-center gap-2 text-[var(--fg-3)] font-mono-tabular">
                 <span>{String(index + 1).padStart(2, '0')}</span>
-                <span className="font-sans text-[var(--fg-2)]">{ROLE_LABEL[cert.role]}</span>
+                <span className="font-sans text-[var(--fg-2)]">{c.roles[cert.role]}</span>
               </div>
 
               <div className="sm:col-span-5 min-w-0 space-y-1">
@@ -126,12 +109,12 @@ export function CertChainFlow({
                   {cert.subjectCN}
                 </div>
                 <div className="text-[11px] text-[var(--fg-3)] truncate">
-                  签发：<span translate="no">{cert.issuerO || cert.issuerCN}</span>
+                  {c.issuerPrefix}<span translate="no">{cert.issuerO || cert.issuerCN}</span>
                   {cert.role === 'leaf' && cert.sanCount > 0 && sanPreview.length === 0 && (
                     <>
                       {' '}
                       · <span translate="no">SAN</span>{' '}
-                      <span className="font-mono-tabular">{cert.sanCount}</span> 域名
+                      <span className="font-mono-tabular">{c.sanDomains(cert.sanCount)}</span>
                     </>
                   )}
                 </div>
@@ -141,11 +124,15 @@ export function CertChainFlow({
                       SAN: {sanPreview.join(', ')}
                     </span>
                     {extraSanCount > 0 && (
-                      <span className="font-mono-tabular"> 等 {cert.sanCount} 项</span>
+                      <span className="font-mono-tabular">{c.sanMore(cert.sanCount)}</span>
                     )}
                     {authIssueKind === 'hostname_mismatch' && domain && (
                       <span className="ml-1.5 font-medium" style={{ color: 'var(--err)' }}>
-                        （未覆盖 <span translate="no">{domain}</span>）
+                        {locale === 'en' ? (
+                          <>({c.sanNotCovered} <span translate="no">{domain}</span>)</>
+                        ) : (
+                          <>（{c.sanNotCovered} <span translate="no">{domain}</span>）</>
+                        )}
                       </span>
                     )}
                   </div>
@@ -163,8 +150,8 @@ export function CertChainFlow({
                 }}
               >
                 {isExpired
-                  ? `已过期 ${Math.abs(cert.daysRemaining)} 天`
-                  : `剩 ${cert.daysRemaining} 天`}
+                  ? c.expiredDays(Math.abs(cert.daysRemaining))
+                  : c.remainingDays(cert.daysRemaining)}
               </div>
             </li>
           );

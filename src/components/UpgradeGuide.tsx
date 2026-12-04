@@ -1,16 +1,22 @@
 import { Check, Copy } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { UPGRADE_SNIPPETS, type UpgradeSnippet } from '../shared/presets';
-import type { ProbeResult } from '../shared/types';
+import { useI18n } from '../lib/i18n';
+import { getUpgradeSnippets, type UpgradeSnippet } from '../shared/presets';
+import type { ProbeResult, VerdictDetail } from '../shared/types';
 
 interface UpgradeGuideProps {
   result: ProbeResult;
+  verdict?: VerdictDetail;
   onNotify: (message: string, tone?: 'ok' | 'info' | 'error') => void;
 }
 
 const CERTIFICATE_ITEMS = ['cert_trust', 'chrome_ca', 'cert_key'] as const;
 
-export function UpgradeGuide({ result, onNotify }: UpgradeGuideProps) {
+export function UpgradeGuide({ result, verdict: localizedVerdict, onNotify }: UpgradeGuideProps) {
+  const { locale, t } = useI18n();
+  const u = t.upgrade;
+  const snippets = getUpgradeSnippets(locale);
+
   const defaultTab =
     result.inferredEdge === 'Cloudflare Edge / CA' ||
     result.domain.endsWith('.cloudflare.com') ||
@@ -28,8 +34,8 @@ export function UpgradeGuide({ result, onNotify }: UpgradeGuideProps) {
     };
   }, []);
 
-  const active = UPGRADE_SNIPPETS.find((item) => item.id === activeId) ?? UPGRADE_SNIPPETS[0];
-  const breakdown = result.verdict.scoreBreakdown;
+  const active = snippets.find((item) => item.id === activeId) ?? snippets[0];
+  const breakdown = (localizedVerdict ?? result.verdict).scoreBreakdown;
   const certificateActions = CERTIFICATE_ITEMS.flatMap((id) => {
     const item = breakdown.find((entry) => entry.id === id);
     return item && item.status !== 'pass' ? [item] : [];
@@ -44,16 +50,16 @@ export function UpgradeGuide({ result, onNotify }: UpgradeGuideProps) {
     try {
       await navigator.clipboard.writeText(active.code);
       setCopiedId(active.id);
-      onNotify(`已复制 ${active.name} 配置`);
+      onNotify(u.copySuccess(active.name));
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
       timerRef.current = window.setTimeout(() => setCopiedId(null), 1800);
     } catch {
-      onNotify('复制失败，请手动选中代码复制', 'error');
+      onNotify(u.copyError, 'error');
     }
   };
 
   const handleTabKeyDown = (event: React.KeyboardEvent, index: number) => {
-    const count = UPGRADE_SNIPPETS.length;
+    const count = snippets.length;
     let next: number;
     switch (event.key) {
       case 'ArrowRight': next = (index + 1) % count; break;
@@ -63,14 +69,14 @@ export function UpgradeGuide({ result, onNotify }: UpgradeGuideProps) {
       default: return;
     }
     event.preventDefault();
-    setActiveId(UPGRADE_SNIPPETS[next].id);
+    setActiveId(snippets[next].id);
     tabRefs.current[next]?.focus();
   };
 
   return (
     <div className="space-y-6 text-[13px] leading-relaxed text-[var(--fg-2)]">
       <section aria-labelledby="upgrade-certificate-title" className="space-y-2.5">
-        <h3 id="upgrade-certificate-title" className="text-sm font-semibold text-[var(--fg)]">证书与签发链</h3>
+        <h3 id="upgrade-certificate-title" className="text-sm font-semibold text-[var(--fg)]">{u.certHeading}</h3>
         {certificateActions.length ? (
           <ul className="divide-y divide-[var(--border)] border-y border-[var(--border)]">
             {certificateActions.map((item) => (
@@ -82,10 +88,10 @@ export function UpgradeGuide({ result, onNotify }: UpgradeGuideProps) {
             ))}
           </ul>
         ) : result.authorized && checkedCa ? (
-          <p>本次观测通过了证书校验，签发 CA 未使用 P-256。</p>
+          <p>{u.certAllPass}</p>
         ) : null}
         {!hasLeafKeyAdvice && (
-          <p>新签网站证书优先选 ECDSA P-384，需要 RSA 时选 RSA-3072。</p>
+          <p>{u.leafKeyAdvice}</p>
         )}
         <a
           className="inline-flex min-h-8 items-center underline underline-offset-3 hover:text-[var(--accent)]"
@@ -93,19 +99,25 @@ export function UpgradeGuide({ result, onNotify }: UpgradeGuideProps) {
           target="_blank"
           rel="noopener noreferrer"
         >
-          Google Chrome 迁移公告
+          {u.chromeAnnouncement}
         </a>
       </section>
 
       <section aria-labelledby="upgrade-handshake-title" className="space-y-3">
         <div className="space-y-1">
-          <h3 id="upgrade-handshake-title" className="text-sm font-semibold text-[var(--fg)]">TLS 握手</h3>
-          {exchange && <p>本次协商 <code translate="no">{exchange.observed}</code>。{exchange.fix ?? exchange.reason}</p>}
+          <h3 id="upgrade-handshake-title" className="text-sm font-semibold text-[var(--fg)]">{u.handshakeHeading}</h3>
+          {exchange && (
+            <p>
+              {u.negotiatedPrefix} <code translate="no">{exchange.observed}</code>
+              {locale === 'en' ? '. ' : '。'}
+              {exchange.fix ?? exchange.reason}
+            </p>
+          )}
           {transportActions.map(({ id, label, fix }) => <p key={id}>{label} · {fix}</p>)}
         </div>
 
-        <div role="tablist" aria-label="选择 TLS 服务" className="report-tabs flex-wrap px-0">
-          {UPGRADE_SNIPPETS.map(({ id, name }, index) => (
+        <div role="tablist" aria-label={u.chooseServerAria} className="report-tabs flex-wrap px-0">
+          {snippets.map(({ id, name }, index) => (
             <button
               key={id}
               ref={(button) => { tabRefs.current[index] = button; }}
@@ -141,13 +153,13 @@ export function UpgradeGuide({ result, onNotify }: UpgradeGuideProps) {
               <div className="flex justify-end border-b border-[var(--border)] px-3">
                 <button type="button" onClick={() => void handleCopy()} className="report-text-button">
                   {copiedId === active.id ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                  {copiedId === active.id ? '已复制' : '复制配置'}
+                  {copiedId === active.id ? u.copied : u.copyConfig}
                 </button>
               </div>
               <pre
                 translate="no"
                 tabIndex={0}
-                aria-label={`${active.name} 配置示例`}
+                aria-label={u.configExampleAria(active.name)}
                 className="overflow-x-auto p-3 font-mono-tabular text-xs text-[var(--fg)]"
               >
                 <code>{active.code}</code>
@@ -155,7 +167,7 @@ export function UpgradeGuide({ result, onNotify }: UpgradeGuideProps) {
             </div>
           )}
 
-          <ul className="method-sources m-0 pb-0" aria-label="官方配置文档">
+          <ul className="method-sources m-0 pb-0" aria-label={u.docsAria}>
             {active.sources.map(({ label, href }) => (
               <li key={href}><a href={href} target="_blank" rel="noopener noreferrer">{label}</a></li>
             ))}
