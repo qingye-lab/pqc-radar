@@ -27,6 +27,11 @@ const MAX_CONCURRENT_PROBES = 12;
 const MAX_RAW_DOMAIN_LENGTH = 300;
 const TLS_TIMEOUT_MS = 5000;
 const DNS_TIMEOUT_MS = 3500;
+const TLS_GROUPS = [
+  'X25519MLKEM768', 'SecP256r1MLKEM768', 'SecP384r1MLKEM1024',
+  'X25519', 'prime256v1', 'secp384r1', 'secp521r1', 'X448',
+  'ffdhe2048', 'ffdhe3072', 'ffdhe4096', 'ffdhe6144', 'ffdhe8192',
+].join(':');
 
 interface CacheEntry {
   result: ProbeResult;
@@ -373,6 +378,7 @@ function performTlsHandshake(
       host: safeIp,
       port: 443,
       servername: domain,
+      ecdhCurve: TLS_GROUPS,
       ALPNProtocols: ['h2', 'http/1.1'],
       rejectUnauthorized: false,
     });

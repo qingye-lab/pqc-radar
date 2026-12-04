@@ -78,7 +78,7 @@ VITE_UMAMI_WEBSITE_ID=<your-umami-website-id>
 
 Vercel 可通过集成 Upstash Redis 启用公开排行，使用集成自动注入的 `KV_REST_API_URL` 和 `KV_REST_API_TOKEN`，也可手动配置 `UPSTASH_REDIS_REST_URL` 和 `UPSTASH_REDIS_REST_TOKEN`。未配置或不可用时，可查看本次会话的检测排行。榜单的「查看」直接展开已存的协议、密钥交换、证书校验和检测时间，域名指向原网站。榜单浏览与展开结果均不发起新探测。
 
-同分默认优先展示 `yanqing.li` 和其子域名。通过 `PQC_RANK_PRIORITY_DOMAINS=yanqing.li,*.yanqing.li` 修改范围，精确域名只匹配自身，`*.example.com` 只匹配子域，空字符串停用优先。优先规则仅用于同分排序，分数较高的站点始终排在前面。Tranco 热门榜沿用热度顺序。
+同分默认优先展示 `yanqing.li` 和其子域名。通过 `PQC_RANK_PRIORITY_DOMAINS=yanqing.li,*.yanqing.li` 修改范围，精确域名只匹配自身，`*.example.com` 只匹配子域，空字符串停用优先。优先规则仅用于同分排序，分数较高的站点始终排在前面。热门榜自动拉取 Tranco 前 100 名，来源暂不可用时显示最近取得的榜单和发布日期，检测成绩仍仅展示 UTC 当天数据。
 
 链接预览封面使用 Vercel 提供的公开域名。自定义部署域名可配置 `VITE_SITE_URL`，例如 `https://example.com`。
 
