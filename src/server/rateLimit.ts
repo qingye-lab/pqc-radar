@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import net from 'node:net';
+import { redisRestConfig } from './redisConfig';
 
 export interface RateLimitRule {
   readonly name: string;
@@ -104,7 +105,7 @@ const PROCESS_SALT = crypto.randomBytes(16).toString('hex');
 export function hashIdentifier(raw: string, env: NodeJS.ProcessEnv = process.env): string {
   const secret =
     env.PQC_RATE_LIMIT_SECRET ||
-    env.UPSTASH_REDIS_REST_TOKEN ||
+    redisRestConfig(env)?.token ||
     PROCESS_SALT;
   return crypto.createHmac('sha256', secret).update(raw).digest('hex').slice(0, 24);
 }
@@ -182,9 +183,9 @@ export function createRedisRateLimiterFromEnv(
   env: NodeJS.ProcessEnv = process.env,
   fallback: RateLimiter = createMemoryRateLimiter()
 ): RateLimiter {
-  const url = env.UPSTASH_REDIS_REST_URL;
-  const token = env.UPSTASH_REDIS_REST_TOKEN;
-  if (!url || !token) return fallback;
+  const config = redisRestConfig(env);
+  if (!config) return fallback;
+  const { url, token } = config;
 
   return {
     async consume(subject, rule, now = Date.now()) {

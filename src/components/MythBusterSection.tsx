@@ -1,5 +1,5 @@
 import { Plus } from 'lucide-react';
-import { SCORE_WEIGHTS } from '../shared/scoringPolicy';
+import { GRADE_CAPS, SCORE_WEIGHTS } from '../shared/scoringPolicy';
 
 const QUESTIONS = [
   {
@@ -12,13 +12,21 @@ const QUESTIONS = [
   },
   {
     title: '评分是怎么来的？',
-    answer: `满分 100 分。传输协议 ${SCORE_WEIGHTS.protocol} 分、密钥交换 ${SCORE_WEIGHTS.key_exchange} 分、密码套件 ${SCORE_WEIGHTS.cipher} 分、探针证书校验 ${SCORE_WEIGHTS.cert_trust} 分、网站证书公钥 ${SCORE_WEIGHTS.cert_key} 分。Chrome CA 迁移只影响评级上限。标准提供技术依据，量子锁定义分值和评级。最终分取分项合计与评级上限中的较低值。`,
+    answer: `先加总传输协议 ${SCORE_WEIGHTS.protocol} 分、密钥交换 ${SCORE_WEIGHTS.key_exchange} 分、密码套件 ${SCORE_WEIGHTS.cipher} 分、探针证书校验 ${SCORE_WEIGHTS.cert_trust} 分和网站证书公钥 ${SCORE_WEIGHTS.cert_key} 分。再应用安全上限，取合计和上限中的较低值。最终分决定等级：S ${GRADE_CAPS.A + 1}–${GRADE_CAPS.S}、A ${GRADE_CAPS.B + 1}–${GRADE_CAPS.A}、B ${GRADE_CAPS.C + 1}–${GRADE_CAPS.B}、C ${GRADE_CAPS.F + 1}–${GRADE_CAPS.C}、F 0–${GRADE_CAPS.F}。分值和区间由量子锁定义。`,
     sources: [
       { label: 'TLS 安全建议', url: 'https://www.rfc-editor.org/info/rfc9325/' },
       { label: 'TLS 1.2 废弃组', url: 'https://datatracker.ietf.org/doc/html/rfc10015' },
       { label: 'TLS 混合组 RFC 10024', url: 'https://datatracker.ietf.org/doc/html/rfc10024' },
       { label: 'CA/Browser Forum 基线', url: 'https://cabforum.org/working-groups/server/baseline-requirements/requirements/' },
     ],
+  },
+  {
+    title: '协议、密钥交换和密码套件分别怎么计分？',
+    answer: '传输协议按 TLS 1.3（20 分）、TLS 1.2（12 分）、淘汰或未知版本（0 分）计分。密钥交换按标准混合组（30 分）、其他已识别的 TLS 1.3 ML-KEM 组（24 分）、经典 ECDHE（18 分）、Kyber 草案组或 TLS 1.3 临时有限域 DH（14 分）、已废弃或未知交换（0 分）计分。密码套件按 AES-GCM、ChaCha20-Poly1305、标准 AES-CCM（各 15 分）、AES-CCM_8（9 分）、CBC（6 分）、弱套件或未知套件（0 分）计分。检测详情展示本次协商值和对应依据。',
+  },
+  {
+    title: '评级上限如何看证书链？',
+    answer: 'S 级要求 TLS 1.3 标准混合密钥交换、现代 AEAD、探针证书校验通过并满足有效期要求、网站证书公钥符合基线，以及能完整判读根 CA 和中间 CA 且未发现 P-256 CA。发现任一 P-256 CA，迁移期限前最高 A（89 分），期限后最高 C（54 分）。缺少 CA 证据时标为待核对，暂不评 S；探针校验实际失败时最高 C。检测详情会列出本次触发的条件。',
   },
   {
     title: 'Chrome 何时停止信任 P-256 CA？',

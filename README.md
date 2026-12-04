@@ -66,7 +66,7 @@ VITE_UMAMI_WEBSITE_ID=<your-umami-website-id>
 | 探针证书校验 | 20 | Node.js／OpenSSL 校验通过得 20 分，证书剩余不超过 7 天得 17 分，校验失败得 0 分。 |
 | 网站证书公钥 | 15 | ECDSA P-384/P-521 或 RSA-3072 及以上得 15 分。P-256 叶证书或达到 2048 位但不足 3072 位的 RSA 叶证书得 12 分。超出本评分可判定范围得 8 分，缺失公钥或者 RSA 低于最低位数得 0 分。参考 [CA/Browser Forum 基线](https://cabforum.org/working-groups/server/baseline-requirements/requirements/) 与 [Let’s Encrypt 换证建议](https://letsencrypt.org/2026/12/03/crypto-algorithms.html)。 |
 
-最终分取五项合计与评级上限中的较小值。废弃协议、弱套件或观测到的弱 RSA 公钥最高 F（34 分）。探针校验失败、到期后命中 Chrome CA 规则或协商了已废弃的 TLS 1.2 密钥交换最高 C（54 分）。证据不足或使用较旧配置最高 B（74 分）。具备已识别密钥组的其他 TLS 1.3 连接最高 A（89 分）。S 要求本次协商标准化混合组和现代 AEAD，探针证书校验通过、CA 证据完整且未命中迁移规则，叶证书符合公钥基线。
+最终分取五项合计与安全上限中的较小值。最终分决定等级，S 为 90–100 分，A 为 75–89 分，B 为 55–74 分，C 为 35–54 分，F 为 0–34 分。废弃协议、弱套件或观测到的弱 RSA 公钥最高 F（34 分）。探针校验失败、到期后命中 Chrome CA 规则或协商了已废弃的 TLS 1.2 密钥交换最高 C（54 分）。证据不足或使用较旧配置最高 B（74 分）。具备已识别密钥组的其他 TLS 1.3 连接最高 A（89 分）。S 要求本次协商标准化混合组和现代 AEAD，探针证书校验通过、CA 证据完整且未命中迁移规则，叶证书符合公钥基线。
 
 观测到 P-256 CA 时，按量子锁规则，在 2027 年 3 月 15 日 UTC 前最高 A，到期后最高 C。Chrome 的实际结果随它采用的证书链而定。[Chrome 官方公告](https://blog.google/security/keeping-https-connections-safe-in-chrome/)
 
@@ -76,7 +76,7 @@ VITE_UMAMI_WEBSITE_ID=<your-umami-website-id>
 
 本地开发默认用 SQLite 持久化在 `.pqc-data/leaderboard.sqlite`。可用 `PQC_RANKING_DB` 指定其他路径。服务器仅记录主动提交的成功检测，保留每个域名最新结果，展示 UTC 当天且使用同一评分版本的最高分 100 个域名。UTC 零点清空榜面，Redis 记录按此时间自动到期，SQLite 在下一次榜单读写时清理过期条目。记录字段包含公开域名、检测时间、评级、分数及少量握手摘要。
 
-Vercel 可通过集成 Upstash Redis 启用公开排行，配置服务端环境变量 `UPSTASH_REDIS_REST_URL` 与 `UPSTASH_REDIS_REST_TOKEN`。未配置或不可用时，可查看本次会话的检测排行。榜单的「查看」直接展开已存的协议、密钥交换、证书校验和检测时间，域名指向原网站。榜单浏览与展开结果均不发起新探测。
+Vercel 可通过集成 Upstash Redis 启用公开排行，使用集成自动注入的 `KV_REST_API_URL` 和 `KV_REST_API_TOKEN`，也可手动配置 `UPSTASH_REDIS_REST_URL` 和 `UPSTASH_REDIS_REST_TOKEN`。未配置或不可用时，可查看本次会话的检测排行。榜单的「查看」直接展开已存的协议、密钥交换、证书校验和检测时间，域名指向原网站。榜单浏览与展开结果均不发起新探测。
 
 同分默认优先展示 `yanqing.li` 和其子域名。通过 `PQC_RANK_PRIORITY_DOMAINS=yanqing.li,*.yanqing.li` 修改范围，精确域名只匹配自身，`*.example.com` 只匹配子域，空字符串停用优先。优先规则仅用于同分排序，分数较高的站点始终排在前面。Tranco 热门榜沿用热度顺序。
 

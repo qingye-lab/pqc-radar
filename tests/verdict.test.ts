@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CHROME_P256_CA_EFFECTIVE_AT } from '../src/shared/scoringPolicy';
+import { CHROME_P256_CA_EFFECTIVE_AT, gradeForScore } from '../src/shared/scoringPolicy';
 import type { CertInfo, ProbeResult, VerdictDetail } from '../src/shared/types';
 import { compareBattle, evaluateVerdict, type VerdictInput } from '../src/shared/verdict';
 
@@ -63,6 +63,22 @@ function assertBreakdownMath(verdict: VerdictDetail): void {
 }
 
 describe('evaluateVerdict grading & transparent score breakdown (S / A / B / C / F)', () => {
+  it.each([[0, 'F'], [34, 'F'], [35, 'C'], [54, 'C'], [55, 'B'], [74, 'B'], [75, 'A'], [89, 'A'], [90, 'S'], [100, 'S']])(
+    'assigns a score of %i to grade %s', (score, grade) => {
+      expect(gradeForScore(score)).toBe(grade);
+    },
+  );
+
+  it('grades by the actual score when it is below the security ceiling', () => {
+    const verdict = evaluateVerdict(makeInput({
+      protocol: 'Unknown',
+      cipher: { name: 'Unknown', standardName: 'Unknown', version: 'Unknown' },
+    }));
+
+    expect([verdict.rawScore, verdict.score, verdict.grade]).toEqual([35, 35, 'C']);
+    expect(verdict.scoreBreakdown.some(({ id }) => id === 'grade_cap')).toBe(false);
+  });
+
   it('assigns Grade S (100/100) with zero deductions for TLS 1.3 + X25519MLKEM768 + 256-bit AEAD + ECDSA', () => {
     const verdict = evaluateVerdict(makeInput());
     expect(verdict.grade).toBe('S');
@@ -288,12 +304,15 @@ describe('scoring against current standards and Chrome transition', () => {
     const pending = evaluateVerdict(input, before);
     const effective = evaluateVerdict(input, at);
 
-    expect([pending.grade, pending.score, pending.scoringVersion]).toEqual(['A', 89, '2026-12.1']);
-    expect([effective.grade, effective.score, effective.scoringVersion]).toEqual(['C', 54, '2026-12.1+chrome-2027-03-15']);
+    expect([pending.grade, pending.score, pending.scoringVersion]).toEqual(['A', 89, '2026-12.2']);
+    expect([effective.grade, effective.score, effective.scoringVersion]).toEqual(['C', 54, '2026-12.2+chrome-2027-03-15']);
     expect(pending.scoreBreakdown.find(({ id }) => id === 'chrome_ca')).toMatchObject({ deduction: 0, max: 0, observed: '待迁移 · Affected issuer' });
     expect(effective.scoreBreakdown.find(({ id }) => id === 'chrome_ca')).toMatchObject({ deduction: 0, max: 0, observed: '命中停信规则 · Affected issuer' });
     expect(effective.scoreBreakdown.find(({ id }) => id === 'cert_trust')?.earned).toBe(20);
     expect([pending.rawScore, effective.rawScore]).toEqual([100, 100]);
+    expect(pending.scoreBreakdown.find(({ id }) => id === 'grade_cap')?.reason).toBe(
+      '评为 S 级还需确认根 CA 和中间 CA 符合 Chrome 迁移要求（待迁移 · Affected issuer）。',
+    );
     assertBreakdownMath(pending);
     assertBreakdownMath(effective);
   });
@@ -315,6 +334,7 @@ describe('scoring against current standards and Chrome transition', () => {
     const verdict = evaluateVerdict(makeInput({ chain: [makeCert()] }), at);
     expect(verdict.grade).toBe('A');
     expect(verdict.scoreBreakdown.find(({ id }) => id === 'chrome_ca')).toMatchObject({ deduction: 0, observed: 'CA 信息不全' });
+    expect(verdict.scoreBreakdown.find(({ id }) => id === 'grade_cap')?.reason).toContain('CA 信息不全');
     assertBreakdownMath(verdict);
   });
 

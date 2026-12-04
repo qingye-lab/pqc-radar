@@ -2,6 +2,7 @@ import { rankingDayEnd, rankingDayStart, type RankedProbe } from '../shared/lead
 import { DEFAULT_RANK_PRIORITY_DOMAINS } from '../shared/rankingOrder';
 import { scoringVersionAt } from '../shared/scoringPolicy';
 import type { ProbeResult } from '../shared/types';
+import { redisRestConfig } from './redisConfig';
 
 export const RANK_LIMIT = 100;
 export const RANK_CAPACITY = 2000;
@@ -104,14 +105,14 @@ function decodeRows(rows: Array<string | null>): RankedProbe[] {
 }
 
 export function createRedisRankingFromEnv(): RankingStore | null {
-  const url = process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
-  if (!url || !token) return null;
+  const config = redisRestConfig();
+  if (!config) return null;
+  const { url, token } = config;
 
   async function evalScript<T>(version: string, script: string, ...args: Array<string | number>): Promise<T> {
     const prefix = `pqc:rank:{${version}}`;
     const keys = [`${prefix}:scores`, `${prefix}:timestamps`, `${prefix}:rows`];
-    const res = await fetch(url!, {
+    const res = await fetch(url, {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(['EVAL', script, keys.length, ...keys, ...args]),

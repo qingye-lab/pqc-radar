@@ -1,4 +1,4 @@
-import { CHROME_P256_CA_EFFECTIVE_AT, GRADE_CAPS, SCORE_WEIGHTS, scoringVersionAt } from './scoringPolicy';
+import { CHROME_P256_CA_EFFECTIVE_AT, GRADE_CAPS, SCORE_WEIGHTS, gradeForScore, scoringVersionAt } from './scoringPolicy';
 import type {
   CertAuthIssueKind,
   CertInfo,
@@ -186,11 +186,17 @@ function scoreCipher(cipher: string) {
   if (isWeakCipher(cipher)) {
     return score(0, '本次协商已淘汰的密码套件。', '禁用该套件并启用现代 AEAD 套件。');
   }
-  if (/(?:AES_(?:128|256)_(?:GCM|CCM)(?:_|$)|CHACHA20_POLY1305)/.test(suite)) {
+  if (/AES_(?:128|256)_GCM(?:_|$)/.test(suite)) {
+    return score(SCORE_WEIGHTS.cipher, '本次协商 AES-GCM，提供认证加密。');
+  }
+  if (/CHACHA20_POLY1305(?:_|$)/.test(suite)) {
+    return score(SCORE_WEIGHTS.cipher, '本次协商 ChaCha20-Poly1305，提供认证加密。');
+  }
+  if (/AES_(?:128|256)_CCM(?:_|$)/.test(suite)) {
     if (suite.includes('_CCM_8')) {
-      return score(9, '本次协商使用较短认证标签的 CCM_8 套件。', '公网 HTTPS 优先选 AES-GCM 或 ChaCha20-Poly1305。');
+      return score(9, '本次协商 AES-CCM_8，使用较短的 64 位认证标签。', '公网 HTTPS 优先选 AES-GCM 或 ChaCha20-Poly1305。');
     }
-    return score(SCORE_WEIGHTS.cipher, '本次协商现代 AEAD 套件，覆盖机密性与完整性保护。');
+    return score(SCORE_WEIGHTS.cipher, '本次协商 AES-CCM，使用标准长度的认证标签。');
   }
   if (suite.includes('_CBC_')) return score(6, '本次协商 CBC 套件，探针无法确认额外的握手保护。', '优先使用 AEAD 套件。');
   return score(0, '未能确认密码套件符合本次评分采用的 AEAD 基线。');
@@ -310,33 +316,40 @@ export function evaluateVerdict(input: VerdictInput, observedAt = Date.now()): V
   const rawScore = breakdown.reduce((total, item) => total + item.earned, 0);
 
   const standardizedHybrid = exchange.earned === exchange.max;
+  const missingTopGrade = [
+    standardizedHybrid ? null : '协商 TLS 1.3 标准混合密钥交换组',
+    suite.status === 'pass' ? null : '使用评分认可的现代 AEAD 套件',
+    trust.status === 'pass' ? null : `满足探针证书校验与有效期要求（${trust.observed}）`,
+    chromeCa.status === 'pass' ? null : `确认根 CA 和中间 CA 符合 Chrome 迁移要求（${chromeCa.observed}）`,
+    leafKey.earned >= 12 ? null : `确认网站证书公钥满足评分基线（${leafKey.observed}）`,
+  ].filter(Boolean);
   const weakCertificate = input.chain.find(isWeakRsaCertificate);
   const critical = isLegacyProtocol(protocol) || isWeakCipher(cipher) || Boolean(weakCertificate);
   // A named, deprecated handshake is distinct from a group the probe could not read.
   const rejectedKeyExchange = exchange.status === 'fail' && Boolean(exchange.fix);
 
-  let grade: Grade;
+  let capGrade: Grade;
   let summary: string;
   if (critical) {
-    grade = 'F';
+    capGrade = 'F';
     summary = weakCertificate
       ? `观测链中的 ${weakCertificate.subjectCN} 使用低于 2048 位公开 HTTPS 基线的 RSA 公钥。`
       : isLegacyProtocol(protocol) ? transport.reason : suite.reason;
   } else if (trust.status === 'fail') {
-    [grade, summary] = ['C', trust.reason];
+    [capGrade, summary] = ['C', trust.reason];
   } else if (chromeCa.status === 'fail' || rejectedKeyExchange) {
-    [grade, summary] = ['C', chromeCa.status === 'fail' ? chromeCa.reason : exchange.reason];
-  } else if (protocol === 'TLSv1.3' && standardizedHybrid && suite.status === 'pass'
-    && trust.status === 'pass' && chromeCa.status === 'pass' && leafKey.earned >= 12) {
-    [grade, summary] = ['S', '本次握手已协商标准化混合组，探针证书校验通过。'];
+    [capGrade, summary] = ['C', chromeCa.status === 'fail' ? chromeCa.reason : exchange.reason];
+  } else if (missingTopGrade.length === 0) {
+    [capGrade, summary] = ['S', '本次握手已协商标准化混合组，探针证书校验通过。'];
   } else if (protocol === 'TLSv1.3' && exchange.earned >= 18 && suite.earned > 0) {
-    [grade, summary] = ['A', chromeCa.status === 'deduct' ? chromeCa.reason : '本次 TLS 1.3 握手仍有可改进的评分项。'];
+    [capGrade, summary] = ['A', chromeCa.status === 'deduct' ? chromeCa.reason : '本次 TLS 1.3 握手仍有可改进的评分项。'];
   } else {
-    [grade, summary] = ['B', protocol === 'TLSv1.2' ? transport.reason : '部分握手证据不足或未达到更高评级。'];
+    [capGrade, summary] = ['B', protocol === 'TLSv1.2' ? transport.reason : '部分握手证据不足或未达到更高评级。'];
   }
 
-  const cap = GRADE_CAPS[grade];
+  const cap = GRADE_CAPS[capGrade];
   const score = Math.min(rawScore, cap);
+  const grade = gradeForScore(score);
   if (score < rawScore) {
     breakdown.push({
       id: 'grade_cap',
@@ -345,8 +358,8 @@ export function evaluateVerdict(input: VerdictInput, observedAt = Date.now()): V
       earned: score - rawScore,
       deduction: score - rawScore,
       status: 'deduct',
-      observed: `${grade} 级上限 ${cap} 分`,
-      reason: summary,
+      observed: `${capGrade} 级上限 ${cap} 分`,
+      reason: capGrade === 'A' ? `评为 S 级还需${missingTopGrade.join('、')}。` : summary,
     });
   }
 
@@ -354,7 +367,7 @@ export function evaluateVerdict(input: VerdictInput, observedAt = Date.now()): V
   const prioritized = [trust, chromeCa, transport, exchange, suite, leafKey]
     .sort((a, b) => Number(a.status !== 'fail') - Number(b.status !== 'fail'));
   const recommendations = [...new Set(prioritized.flatMap(({ fix }) => fix ? [fix] : []))];
-  const badgeText = grade === 'C' && trust.status === 'fail' ? trust.observed : {
+  const badgeText = capGrade === 'C' && trust.status === 'fail' ? trust.observed : {
     S: '标准混合握手已验证',
     A: 'TLS 1.3 已启用',
     B: '建议复核配置',
