@@ -5,7 +5,13 @@ import { defineConfig, loadEnv, type Plugin } from 'vite';
 import { serveLeaderboard, serveProbe } from './src/server/http';
 import { createLocalRanking } from './src/server/localRanking';
 
-function localProbeApi(path: string, priorityDomains?: string): Plugin {
+function localProbeApi(path: string, loadedEnv: Record<string, string>): Plugin {
+  const devEnv: NodeJS.ProcessEnv = { ...process.env };
+  for (const [key, value] of Object.entries(loadedEnv)) {
+    if (value !== undefined && devEnv[key] === undefined) {
+      devEnv[key] = value;
+    }
+  }
   return {
     name: 'pqc-radar-local-probe-api',
     configureServer(server) {
@@ -19,17 +25,30 @@ function localProbeApi(path: string, priorityDomains?: string): Plugin {
         }
       };
       server.httpServer?.once('close', () => store?.close());
-      server.middlewares.use('/api/check', (req, res) => void serveProbe(req, res, req.method === 'POST' ? getStore() : null));
-      server.middlewares.use('/api/leaderboard', (req, res) => void serveLeaderboard(req, res, getStore(), {
-        env: priorityDomains !== undefined ? { ...process.env, PQC_RANK_PRIORITY_DOMAINS: priorityDomains } : process.env,
-      }));
+      server.middlewares.use(
+        '/api/check',
+        (req, res) => void serveProbe(req, res, req.method === 'POST' ? getStore() : null, { env: devEnv }),
+      );
+      server.middlewares.use(
+        '/api/leaderboard',
+        (req, res) => void serveLeaderboard(req, res, getStore(), { env: devEnv }),
+      );
     },
   };
 }
 
 function socialCover(siteUrl?: string): Plugin {
   const coverPath = '/share-cover.png';
-  const cover = siteUrl ? new URL(coverPath, siteUrl).href : coverPath;
+  let cover = coverPath;
+  const trimmed = siteUrl?.trim();
+  if (trimmed) {
+    const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    try {
+      cover = new URL(coverPath, normalized).href;
+    } catch {
+      cover = coverPath;
+    }
+  }
   return {
     name: 'pqc-radar-social-cover',
     transformIndexHtml: () => [
@@ -40,14 +59,14 @@ function socialCover(siteUrl?: string): Plugin {
 }
 
 export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, process.cwd(), ['VITE_', 'PQC_']);
+  const env = loadEnv(mode, process.cwd(), ['VITE_', 'PQC_', 'UPSTASH_', 'KV_']);
   const vercelHost = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
   const siteUrl = env.VITE_SITE_URL || (vercelHost && `https://${vercelHost}`) || 'https://pqc.yanqing.li';
   return {
     plugins: [
       react(),
       tailwindcss(),
-      localProbeApi(resolve(env.PQC_RANKING_DB || '.pqc-data/leaderboard.sqlite'), env.PQC_RANK_PRIORITY_DOMAINS),
+      localProbeApi(resolve(env.PQC_RANKING_DB || '.pqc-data/leaderboard.sqlite'), env),
       socialCover(siteUrl),
     ],
     server: { port: 5178 },

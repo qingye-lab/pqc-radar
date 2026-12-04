@@ -13,9 +13,31 @@ function normalizeOrigin(raw: string): string | null {
   }
 }
 
+export type TrustProxyMode = 'vercel' | 'cloudflare' | 'proxy' | 'none';
+
+export function resolveTrustProxy(env: NodeJS.ProcessEnv = process.env): TrustProxyMode {
+  const raw = env.PQC_TRUST_PROXY?.trim().toLowerCase();
+  if (raw) {
+    if (raw === 'vercel') return 'vercel';
+    if (raw === 'cloudflare') return 'cloudflare';
+    if (raw === 'proxy' || raw === '1' || raw === 'true') return 'proxy';
+    if (raw === 'none' || raw === '0' || raw === 'false') return 'none';
+  }
+  if (env.VERCEL === '1' || Boolean(env.VERCEL_URL)) {
+    return 'vercel';
+  }
+  return 'none';
+}
+
 function isLocalHost(hostHeader: string): boolean {
-  const hostname = hostHeader.split(':')[0]?.toLowerCase() ?? '';
-  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+  const trimmed = hostHeader.trim();
+  if (!trimmed) return false;
+  try {
+    const hostname = new URL(`http://${trimmed}`).hostname.toLowerCase();
+    return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname === '::1';
+  } catch {
+    return false;
+  }
 }
 
 export function getAllowedOrigins(
@@ -23,9 +45,15 @@ export function getAllowedOrigins(
   env: NodeJS.ProcessEnv = process.env
 ): Set<string> {
   const allowed = new Set<string>();
-  const host = (req.headers['x-forwarded-host'] || req.headers.host || '').toString().split(',')[0]?.trim();
+  const trustProxy = resolveTrustProxy(env) !== 'none';
+  const rawHost = trustProxy
+    ? (req.headers['x-forwarded-host'] || req.headers.host || '')
+    : (req.headers.host || '');
+  const host = rawHost.toString().split(',')[0]?.trim();
   if (host) {
-    const forwardedProto = (req.headers['x-forwarded-proto'] || '').toString().split(',')[0]?.trim().toLowerCase();
+    const forwardedProto = trustProxy
+      ? (req.headers['x-forwarded-proto'] || '').toString().split(',')[0]?.trim().toLowerCase()
+      : '';
     const primaryProto = forwardedProto === 'http' || forwardedProto === 'https'
       ? forwardedProto
       : isLocalHost(host)

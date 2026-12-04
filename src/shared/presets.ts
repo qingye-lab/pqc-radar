@@ -119,27 +119,19 @@ func main() {
 export interface QingyeToolLink {
   title: string;
   path: string;
-  badge: string;
-  description: string;
 }
 
 export const QINGYE_TOOLS: QingyeToolLink[] = [
   {
     title: '后量子密码工作台',
     path: '/pqc',
-    badge: 'ML-KEM / ML-DSA',
-    description: '在浏览器本地亲手体验 NIST FIPS 203/204 密钥封装、签名验签与算法性能对比。',
   },
   {
     title: 'X.509 证书抗量子解析',
     path: '/cert',
-    badge: 'PEM / DER',
-    description: '粘贴任意服务器证书，深度拆解公钥算法、SAN 域名、信任链与抗量子迁移建议。',
   },
   {
     title: '多算法密钥对生成',
     path: '/password',
-    badge: 'Ed25519 / RSA / Key',
-    description: '纯离线生成高熵密码与现代非对称密钥对，零上传，打开即用。',
   },
 ];

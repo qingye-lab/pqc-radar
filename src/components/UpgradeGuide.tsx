@@ -11,7 +11,12 @@ interface UpgradeGuideProps {
 const CERTIFICATE_ITEMS = ['cert_trust', 'chrome_ca', 'cert_key'] as const;
 
 export function UpgradeGuide({ result, onNotify }: UpgradeGuideProps) {
-  const defaultTab = result.inferredEdge === 'Cloudflare Edge / CA' ? 'cloudflare' : 'nginx';
+  const defaultTab =
+    result.inferredEdge === 'Cloudflare Edge / CA' ||
+    result.domain.endsWith('.cloudflare.com') ||
+    result.domain === 'cloudflare.com'
+      ? 'cloudflare'
+      : 'nginx';
   const [activeId, setActiveId] = useState<UpgradeSnippet['id']>(defaultTab);
   const [copiedId, setCopiedId] = useState<UpgradeSnippet['id'] | null>(null);
   const timerRef = useRef<number | null>(null);
@@ -76,20 +81,17 @@ export function UpgradeGuide({ result, onNotify }: UpgradeGuideProps) {
               </li>
             ))}
           </ul>
-        ) : (
-          <p>{result.authorized && checkedCa
-            ? '本次观测通过了证书校验，取得的 CA 链未命中 Chrome 的 P-256 CA 规则。'
-            : '可在证书链标签查看本次取得的签发链。'}</p>
+        ) : result.authorized && checkedCa ? (
+          <p>本次观测通过了证书校验，取得的 CA 链未命中 Chrome 的 P-256 CA 规则。</p>
+        ) : null}
+        {!hasLeafKeyAdvice && (
+          <p>新签网站证书优先选 ECDSA P-384，需要 RSA 时选 RSA-3072。</p>
         )}
-        <p>
-          {!hasLeafKeyAdvice && '新签网站证书优先选 ECDSA P-384，需要 RSA 时选 RSA-3072。'}
-          换证后，请在 Chrome 中核对实际采用的根 CA 和中间 CA。
-        </p>
         <a
           className="inline-flex min-h-8 items-center underline underline-offset-3 hover:text-[var(--accent)]"
           href="https://blog.google/security/keeping-https-connections-safe-in-chrome/"
           target="_blank"
-          rel="noreferrer"
+          rel="noopener noreferrer"
         >
           Google Chrome 迁移公告
         </a>
@@ -100,10 +102,9 @@ export function UpgradeGuide({ result, onNotify }: UpgradeGuideProps) {
           <h3 id="upgrade-handshake-title" className="text-sm font-semibold text-[var(--fg)]">TLS 握手</h3>
           {exchange && <p>本次协商 <code translate="no">{exchange.observed}</code>。{exchange.fix ?? exchange.reason}</p>}
           {transportActions.map(({ id, label, fix }) => <p key={id}>{label} · {fix}</p>)}
-          <p>按公网 HTTPS 实际终止的位置选择配置。使用 CDN 时，访客侧由 CDN 处理。</p>
         </div>
 
-        <div role="tablist" aria-label="选择 TLS 服务" className="report-tabs flex-wrap !px-0">
+        <div role="tablist" aria-label="选择 TLS 服务" className="report-tabs flex-wrap px-0">
           {UPGRADE_SNIPPETS.map(({ id, name }, index) => (
             <button
               key={id}
@@ -154,16 +155,12 @@ export function UpgradeGuide({ result, onNotify }: UpgradeGuideProps) {
             </div>
           )}
 
-          <ul className="method-sources !m-0 !pb-0" aria-label="官方配置文档">
+          <ul className="method-sources m-0 pb-0" aria-label="官方配置文档">
             {active.sources.map(({ label, href }) => (
-              <li key={href}><a href={href} target="_blank" rel="noreferrer">{label}</a></li>
+              <li key={href}><a href={href} target="_blank" rel="noopener noreferrer">{label}</a></li>
             ))}
           </ul>
         </div>
-
-        <p className="border-t border-[var(--border)] pt-3">
-          部署后点上方「重测」，确认协商组和证书校验结果，再核对证书链。
-        </p>
       </section>
     </div>
   );

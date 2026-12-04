@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isBlockedIp, normalizeDomain, selectSafeIp } from '../src/shared/domain';
+import { isBlockedIp, normalizeDomain, selectSafeIp, selectSafeIps } from '../src/shared/domain';
 
 describe('normalizeDomain', () => {
   it('normalizes bare domains, URLs, ports, paths, and trailing dots', () => {
@@ -28,6 +28,73 @@ describe('normalizeDomain', () => {
     if (res.ok) {
       expect(res.domain).toBe('xn--fsqu00a.xn--0zwm56d');
       expect(res.displayDomain).toBe('例子.测试');
+    }
+  });
+
+  it('sanitizes invisible, format, control, and bidi characters from displayDomain', () => {
+    const zwsp = normalizeDomain('例\u200b子.测试');
+    expect(zwsp.ok).toBe(true);
+    if (zwsp.ok) {
+      expect(zwsp.domain).toBe('xn--fsqu00a.xn--0zwm56d');
+      expect(zwsp.displayDomain).toBe('xn--fsqu00a.xn--0zwm56d');
+      expect(zwsp.displayDomain).not.toContain('\u200b');
+    }
+
+    const softHyphen = normalizeDomain('例\u00ad子.测试');
+    expect(softHyphen.ok).toBe(true);
+    if (softHyphen.ok) {
+      expect(softHyphen.domain).toBe('xn--fsqu00a.xn--0zwm56d');
+      expect(softHyphen.displayDomain).toBe('xn--fsqu00a.xn--0zwm56d');
+      expect(softHyphen.displayDomain).not.toContain('\u00ad');
+    }
+
+    const wordJoiner = normalizeDomain('例\u2060子.测试');
+    expect(wordJoiner.ok).toBe(true);
+    if (wordJoiner.ok) {
+      expect(wordJoiner.domain).toBe('xn--fsqu00a.xn--0zwm56d');
+      expect(wordJoiner.displayDomain).toBe('xn--fsqu00a.xn--0zwm56d');
+      expect(wordJoiner.displayDomain).not.toContain('\u2060');
+    }
+
+    // BOM (\ufeff) matches JS whitespace and is rejected outright
+    expect(normalizeDomain('例\ufeff子.测试').ok).toBe(false);
+
+    const rlo = normalizeDomain('例子\u202e.测试');
+    if (rlo.ok) {
+      expect(rlo.displayDomain).toBe(rlo.domain);
+      expect(rlo.displayDomain).not.toContain('\u202e');
+    } else {
+      expect(rlo.ok).toBe(false);
+    }
+  });
+
+  it('allows http/https schemes (case-insensitive) and rejects non-http(s) URL schemes', () => {
+    expect(normalizeDomain('http://example.com/path')).toEqual({
+      ok: true,
+      domain: 'example.com',
+      displayDomain: 'example.com',
+    });
+    expect(normalizeDomain('HTTP://Example.COM')).toEqual({
+      ok: true,
+      domain: 'example.com',
+      displayDomain: 'example.com',
+    });
+
+    for (const bad of [
+      'ftp://example.com',
+      'FTP://example.com',
+      'file:///etc/passwd',
+      'gopher://example.com',
+      'ws://example.com',
+      'wss://example.com',
+      'ssh://example.com',
+      'javascript://example.com',
+    ]) {
+      const res = normalizeDomain(bad);
+      expect(res.ok, `expected scheme input ${bad} to be rejected`).toBe(false);
+      if (!res.ok) {
+        expect(res.error).toBe('仅支持域名或 http/https 网址');
+      }
     }
   });
 
@@ -117,18 +184,36 @@ describe('isBlockedIp (SSRF IPv4 & IPv6 protection)', () => {
       '64:ff9b::10.0.0.1',
       '64:ff9b::169.254.169.254',
       '2002:7f00:0001::1',
+      '2001:0000::1',       // Teredo (2001::/23)
+      '2001:0::4136:e378',  // Teredo
+      '2001:2::1',          // Benchmarking (2001::/23)
+      '2001:10::1',         // ORCHID (2001::/23)
+      '2001:20::1',         // ORCHIDv2 (2001::/23)
+      '2001:1ff:ffff::1',   // Upper boundary of 2001::/23
+      '3fff::1',            // RFC 9637 documentation (3fff::/20)
+      '3fff:0fff::1',       // Upper boundary of 3fff::/20
+      '0100:1::1',          // Unassigned non-global unicast
+      '0200::1',            // Unassigned non-global unicast
+      'fe00::1',            // Reserved non-global unicast
+      '5f00::1',            // SRv6 non-global unicast
+      '::ffff:0:1.1.1.1',   // IPv4-translated (::ffff:0:0:0/96)
     ];
 
     for (const ip of blockedV6) {
       expect(isBlockedIp(ip).blocked, `expected IPv6 ${ip} to be blocked`).toBe(true);
     }
+
+    expect(isBlockedIp('0100:1::1').reason).toBe('IPv6 non-global unicast range');
+    expect(isBlockedIp('fe00::1').reason).toBe('IPv6 non-global unicast range');
   });
 
   it('allows legitimate public IPv6 addresses', () => {
     const publicV6 = [
       '2606:4700:4700::1111',
       '2001:4860:4860::8888',
+      '2001:200::1',
       '2400:cb00:2048:1::6810:84e5',
+      '3fff:1000::1',
       '::ffff:1.1.1.1',
     ];
 
@@ -138,7 +223,7 @@ describe('isBlockedIp (SSRF IPv4 & IPv6 protection)', () => {
   });
 });
 
-describe('selectSafeIp', () => {
+describe('selectSafeIp & selectSafeIps', () => {
   it('prefers validated IPv4 and rejects the entire set if any record is private', () => {
     const safe = selectSafeIp([
       { address: '2606:4700:4700::1111', family: 6 },
@@ -151,5 +236,39 @@ describe('selectSafeIp', () => {
       { address: '169.254.169.254', family: 4 },
     ]);
     expect(mixedBypass.ok).toBe(false);
+  });
+
+  it('selectSafeIps returns deduplicated targets ordered IPv4 first then IPv6 and rejects on any blocked IP', () => {
+    const res = selectSafeIps([
+      { address: '2606:4700:4700::1111', family: 6 },
+      { address: '104.16.132.229', family: 4 },
+      { address: '2606:4700:4700::1111', family: 6 },
+      { address: '104.16.133.229', family: 4 },
+      { address: '104.16.132.229', family: 4 },
+      { address: '2001:4860:4860::8888', family: 6 },
+    ]);
+    expect(res).toEqual({
+      ok: true,
+      targets: [
+        { ip: '104.16.132.229', family: 4 },
+        { ip: '104.16.133.229', family: 4 },
+        { ip: '2606:4700:4700::1111', family: 6 },
+        { ip: '2001:4860:4860::8888', family: 6 },
+      ],
+    });
+
+    expect(selectSafeIps([]).ok).toBe(false);
+    expect(
+      selectSafeIps([
+        { address: '104.16.132.229', family: 4 },
+        { address: '3fff::1', family: 6 },
+      ]).ok
+    ).toBe(false);
+    expect(
+      selectSafeIps([
+        { address: '104.16.132.229', family: 4 },
+        { address: '2001:0000::1', family: 6 },
+      ]).ok
+    ).toBe(false);
   });
 });

@@ -1,6 +1,6 @@
 import { ArrowUpRight } from 'lucide-react';
 import { track, type OutboundTarget } from '../lib/analytics';
-import { ITOOLS_BASE_URL, PERSONAL_SITE_URL } from '../shared/links';
+import { ITOOLS_BASE_URL, ITOOLS_DOMAIN, PERSONAL_SITE_DOMAIN, PERSONAL_SITE_URL } from '../lib/links';
 import { QINGYE_TOOLS } from '../shared/presets';
 
 const TOOL_TARGETS: Record<string, OutboundTarget> = {
@@ -21,7 +21,7 @@ export function QingyeFooter() {
           onClick={() => track('outbound_click', { target: 'yanqing_li', placement: 'footer' })}
         >
           <span>个人站</span>
-          <span className="site-footer-host" translate="no">yanqing.li</span>
+          <span className="site-footer-host" translate="no">{PERSONAL_SITE_DOMAIN}</span>
           <ArrowUpRight size={13} aria-hidden="true" />
         </a>
         <span className="site-footer-sep" aria-hidden="true">·</span>
@@ -33,7 +33,7 @@ export function QingyeFooter() {
           onClick={() => track('outbound_click', { target: 'tools_yanqing_li', placement: 'footer' })}
         >
           <span>青野工具</span>
-          <span className="site-footer-host" translate="no">tools.yanqing.li</span>
+          <span className="site-footer-host" translate="no">{ITOOLS_DOMAIN}</span>
           <ArrowUpRight size={13} aria-hidden="true" />
         </a>
       </div>

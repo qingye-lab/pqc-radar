@@ -10,10 +10,12 @@ import { rankedProbe, type RankingStore } from './ranking.js';
 import { parseRankPriorityDomains } from './rankingOrder.js';
 import {
   applyRateLimitHeaders,
+  consumeRateLimits,
   getClientIp,
   getDefaultRateLimiter,
   getRateLimitRules,
   hashIdentifier,
+  type RateLimitCheck,
   type RateLimitDecision,
   type RateLimiter,
 } from './rateLimit.js';
@@ -87,7 +89,14 @@ export async function serveProbe(
     return;
   }
 
-  const url = new URL(req.url || '/', 'http://localhost');
+  let url: URL;
+  try {
+    url = new URL(req.url || '/', 'http://localhost');
+  } catch {
+    sendJson(res, 400, { ok: false, code: 'INVALID_DOMAIN', error: '请求地址格式无效' });
+    return;
+  }
+
   const rawDomain = url.searchParams.get('domain') || '';
   const refresh = url.searchParams.get('refresh');
   const forceRefresh = refresh === '1' || refresh === 'true';
@@ -95,31 +104,68 @@ export async function serveProbe(
   const rateLimitDisabled = env.PQC_RATE_LIMIT_ENABLED === '0' || env.PQC_RATE_LIMIT_ENABLED === 'false';
   const limiter = options?.limiter ?? getDefaultRateLimiter();
   const rules = getRateLimitRules(env);
-  const ipHash = hashIdentifier(getClientIp(req), env);
+  const ipHash = hashIdentifier(getClientIp(req, env), env);
 
+  // Step 1: Base IP rate limit (batched into 1 round-trip for POST)
   if (!rateLimitDisabled) {
-    // 1. Per-IP general request limit
-    const baseRule = method === 'POST' ? rules.probePostMinute : rules.probeGetMinute;
-    const baseDecision = await limiter.consume(ipHash, baseRule);
-    applyRateLimitHeaders(res, baseDecision);
-    if (!baseDecision.allowed) {
-      sendRateLimited(res, baseDecision);
+    const baseChecks: RateLimitCheck[] = method === 'POST'
+      ? [
+          { subject: ipHash, rule: rules.probePostMinute },
+          { subject: ipHash, rule: rules.probePostTenMin },
+        ]
+      : [{ subject: ipHash, rule: rules.probeGetMinute }];
+
+    const baseDecisions = await consumeRateLimits(limiter, baseChecks);
+    const blockedBase = baseDecisions.find((d) => !d.allowed);
+    if (blockedBase) {
+      sendRateLimited(res, blockedBase);
       return;
     }
 
-    // 2. Sustained write limit for POST (leaderboard recording)
-    if (method === 'POST') {
-      const writeWindow = await limiter.consume(ipHash, rules.probePostTenMin);
-      if (!writeWindow.allowed) {
-        sendRateLimited(res, writeWindow);
-        return;
-      }
+    const tightestBase = baseDecisions.reduce((tightest, current) =>
+      current.remaining < tightest.remaining ? current : tightest
+    );
+    applyRateLimitHeaders(res, tightestBase);
+  }
+
+  // Step 2: Validate domain before consuming live probe or refresh quotas
+  if (!rawDomain || rawDomain.length > 300) {
+    sendJson(res, 400, {
+      ok: false,
+      code: 'INVALID_DOMAIN',
+      error: !rawDomain ? '请输入要检测的域名，例如 cloudflare.com' : '域名格式无效或长度超限',
+    });
+    return;
+  }
+
+  const parsed = normalizeDomain(rawDomain);
+  if (!parsed.ok) {
+    sendJson(res, 400, {
+      ok: false,
+      code: 'INVALID_DOMAIN',
+      error: parsed.error,
+    });
+    return;
+  }
+
+  // Step 3: IP-level live & refresh limits in 1 single batch
+  if (!rateLimitDisabled) {
+    const checkCached = options?.isCachedFn ?? peekCachedProbe;
+    const willHitCache = checkCached(rawDomain, { forceRefresh });
+    const ipActionChecks: RateLimitCheck[] = [];
+    if (forceRefresh) {
+      ipActionChecks.push({ subject: ipHash, rule: rules.probeRefreshMinute });
+    }
+    if (!willHitCache) {
+      ipActionChecks.push({ subject: ipHash, rule: rules.probeLiveMinute });
     }
 
-    // 3. Force-refresh limits (per-IP + per-domain cooldown)
-    if (forceRefresh) {
-      const refreshDecision = await limiter.consume(ipHash, rules.probeRefreshMinute);
-      if (!refreshDecision.allowed) {
+    if (ipActionChecks.length > 0) {
+      const actionDecisions = await consumeRateLimits(limiter, ipActionChecks);
+      const refreshDecision = forceRefresh ? actionDecisions[0] : undefined;
+      const liveDecision = !willHitCache ? actionDecisions[forceRefresh ? 1 : 0] : undefined;
+
+      if (refreshDecision && !refreshDecision.allowed) {
         sendRateLimited(
           res,
           refreshDecision,
@@ -128,28 +174,22 @@ export async function serveProbe(
         return;
       }
 
-      const parsed = normalizeDomain(rawDomain);
-      if (parsed.ok) {
-        const domainKey = hashIdentifier(`domain:${parsed.domain}`, env);
-        const domainRefresh = await limiter.consume(domainKey, rules.probeRefreshDomain);
-        if (!domainRefresh.allowed) {
-          sendRateLimited(
-            res,
-            domainRefresh,
-            `该域名刚刚已重新探测，请 ${domainRefresh.retryAfterSec} 秒后再试`
-          );
-          return;
-        }
+      if (liveDecision && !liveDecision.allowed) {
+        sendRateLimited(res, liveDecision);
+        return;
       }
     }
 
-    // 4. Separate stricter limit for cache-miss live TLS probes
-    const checkCached = options?.isCachedFn ?? peekCachedProbe;
-    const willHitCache = checkCached(rawDomain, { forceRefresh });
-    if (!willHitCache) {
-      const liveDecision = await limiter.consume(ipHash, rules.probeLiveMinute);
-      if (!liveDecision.allowed) {
-        sendRateLimited(res, liveDecision);
+    // Step 4: Global per-domain refresh lock (only after all IP-level checks passed)
+    if (forceRefresh) {
+      const domainKey = hashIdentifier(`domain:${parsed.domain}`, env);
+      const domainRefresh = await limiter.consume(domainKey, rules.probeRefreshDomain);
+      if (!domainRefresh.allowed) {
+        sendRateLimited(
+          res,
+          domainRefresh,
+          `该域名刚刚已重新探测，请 ${domainRefresh.retryAfterSec} 秒后再试`
+        );
         return;
       }
     }
@@ -215,15 +255,15 @@ export async function serveLeaderboard(
     return;
   }
 
+  let rateLimitDecision: RateLimitDecision | null = null;
   const rateLimitDisabled = env.PQC_RATE_LIMIT_ENABLED === '0' || env.PQC_RATE_LIMIT_ENABLED === 'false';
   if (!rateLimitDisabled) {
     const limiter = options?.limiter ?? getDefaultRateLimiter();
     const rules = getRateLimitRules(env);
-    const ipHash = hashIdentifier(getClientIp(req), env);
-    const decision = await limiter.consume(ipHash, rules.leaderboardGetMinute);
-    applyRateLimitHeaders(res, decision);
-    if (!decision.allowed) {
-      sendRateLimited(res, decision);
+    const ipHash = hashIdentifier(getClientIp(req, env), env);
+    rateLimitDecision = await limiter.consume(ipHash, rules.leaderboardGetMinute);
+    if (!rateLimitDecision.allowed) {
+      sendRateLimited(res, rateLimitDecision);
       return;
     }
   }
@@ -232,7 +272,7 @@ export async function serveLeaderboard(
   const ranking: Promise<LeaderboardResponse['ranking']> = store
     ? store.list(priorityDomains).then((rows) => ({ status: 'ready' as const, rows })).catch(() => ({ status: 'unavailable', rows: [] }))
     : Promise.resolve({ status: 'disabled', rows: [] });
-  const popular = getPopularList();
+  const popular = getPopularList(env);
   const popularResults = store
     ? popular.then((list) => store.findByDomains((list?.domains ?? PRESET_DOMAINS).map(({ domain }) => domain)))
       .catch(() => [])
@@ -244,6 +284,9 @@ export async function serveLeaderboard(
   const cacheControl = rankingDayEnd(now) - now > 60_000
     ? 'public, max-age=0, s-maxage=15, stale-while-revalidate=45'
     : 'no-store';
+  if (cacheControl === 'no-store' && rateLimitDecision) {
+    applyRateLimitHeaders(res, rateLimitDecision);
+  }
   sendJson(res, 200, {
     popular: domainList,
     popularResults: results.filter(isToday),

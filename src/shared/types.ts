@@ -90,6 +90,7 @@ export interface ProbeResult {
   checkedAt: string;
   cached: boolean;
   ranked?: boolean;
+  pqcIntolerant?: boolean;
 }
 
 export interface ProbeError {

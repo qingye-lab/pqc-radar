@@ -262,6 +262,105 @@ describe('evaluateVerdict grading & transparent score breakdown (S / A / B / C /
     assertBreakdownMath(verdict);
   });
 
+  it('gives an accurate Chrome CA message without misleading fix for a single self-signed cert', () => {
+    const verdict = evaluateVerdict(
+      makeInput({
+        authorized: false,
+        authorizationError: 'DEPTH_ZERO_SELF_SIGNED_CERT',
+        chain: [makeCert()],
+      })
+    );
+    const chromeCa = verdict.scoreBreakdown.find((i) => i.id === 'chrome_ca');
+    expect(chromeCa).toMatchObject({
+      status: 'deduct',
+      observed: '自签名证书（无公共 CA 链）',
+      reason: '站点返回自签名叶证书，不含公共信任的根 CA 或中间 CA。',
+    });
+    expect(chromeCa?.fix).toBeUndefined();
+    expect(verdict.recommendations.some((r) => r.includes('Chrome'))).toBe(false);
+    assertBreakdownMath(verdict);
+  });
+
+  it('awards Grade S 100/100 for ML-DSA and Ed448 leaf keys, and Grade S 97/100 for Ed25519 leaf keys', () => {
+    const mlDsaInput = makeInput();
+    mlDsaInput.chain[0] = makeCert({ publicKeyType: 'ML-DSA', publicKeyDetail: 'ML-DSA-65', keyBits: null });
+    const mlDsaVerdict = evaluateVerdict(mlDsaInput);
+    expect([mlDsaVerdict.grade, mlDsaVerdict.score]).toEqual(['S', 100]);
+    expect(mlDsaVerdict.scoreBreakdown.find((i) => i.id === 'cert_key')).toMatchObject({
+      earned: 15,
+      status: 'pass',
+      reason: '站点叶证书已采用后量子签名公钥（ML-DSA）。',
+    });
+    assertBreakdownMath(mlDsaVerdict);
+
+    const ed448Input = makeInput();
+    ed448Input.chain[0] = makeCert({ publicKeyType: 'Ed448', publicKeyDetail: 'Ed448', keyBits: 448 });
+    const ed448Verdict = evaluateVerdict(ed448Input);
+    expect([ed448Verdict.grade, ed448Verdict.score]).toEqual(['S', 100]);
+    expect(ed448Verdict.scoreBreakdown.find((i) => i.id === 'cert_key')?.earned).toBe(15);
+    assertBreakdownMath(ed448Verdict);
+
+    const ed25519Input = makeInput();
+    ed25519Input.chain[0] = makeCert({ publicKeyType: 'Ed25519', publicKeyDetail: 'Ed25519', keyBits: 256 });
+    const ed25519Verdict = evaluateVerdict(ed25519Input);
+    expect([ed25519Verdict.grade, ed25519Verdict.score]).toEqual(['S', 97]);
+    expect(ed25519Verdict.scoreBreakdown.find((i) => i.id === 'cert_key')?.earned).toBe(12);
+    assertBreakdownMath(ed25519Verdict);
+  });
+
+  it('awards 0 key-exchange points to a Kyber group label on non-TLS-1.3 protocols', () => {
+    for (const protocol of ['TLSv1.2', 'Unknown']) {
+      const verdict = evaluateVerdict(
+        makeInput({
+          protocol,
+          keyExchange: {
+            name: 'X25519Kyber768Draft00',
+            type: 'TLSGroup',
+            size: null,
+            isPostQuantum: false,
+            isHybrid: false,
+            summary: '',
+          },
+        })
+      );
+      expect(verdict.scoreBreakdown.find((i) => i.id === 'key_exchange')?.earned).toBe(0);
+      assertBreakdownMath(verdict);
+    }
+  });
+
+  it('includes PQC ClientHello intolerance diagnostic text and fix when pqcIntolerant is true', () => {
+    const verdict = evaluateVerdict(
+      makeInput({
+        pqcIntolerant: true,
+        keyExchange: {
+          name: 'X25519',
+          type: 'ECDH',
+          size: 253,
+          isPostQuantum: false,
+          isHybrid: false,
+          summary: '现代椭圆曲线密钥交换（经典强安全，未抗量子）',
+        },
+      })
+    );
+    const kx = verdict.scoreBreakdown.find((i) => i.id === 'key_exchange');
+    expect(kx?.earned).toBe(18);
+    expect(kx?.reason).toContain('后量子 ClientHello');
+    expect(kx?.reason).toContain('自动回退经典握手');
+    expect(kx?.fix).toContain('>1500B');
+    expect(kx?.fix).toContain('X25519MLKEM768');
+    expect(verdict.recommendations.some((r) => r.includes('>1500B'))).toBe(true);
+    assertBreakdownMath(verdict);
+  });
+
+  it('does not falsely deduct expiring-soon points when leaf validTo is missing', () => {
+    const input = makeInput();
+    input.chain[0] = makeCert({ validFrom: '', validTo: '', daysRemaining: 0 });
+    const verdict = evaluateVerdict(input);
+    expect(verdict.authIssueKind).toBe('ok');
+    expect(verdict.scoreBreakdown.find((i) => i.id === 'cert_trust')?.earned).toBe(20);
+    assertBreakdownMath(verdict);
+  });
+
   it('assigns Grade F (<= 34) with exact math for legacy TLS 1.1, weak RSA-1024, or weak RC4 cipher', () => {
     const legacyTls = evaluateVerdict(makeInput({ protocol: 'TLSv1.1' }));
     expect(legacyTls.grade).toBe('F');

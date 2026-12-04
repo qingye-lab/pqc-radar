@@ -1,4 +1,17 @@
-import { ClipboardCopy, Download, Link2, Share, X } from 'lucide-react';
+import {
+  Check,
+  ClipboardCopy,
+  Download,
+  FileText,
+  Layers,
+  Link2,
+  Moon,
+  RectangleHorizontal,
+  RectangleVertical,
+  Share,
+  Sun,
+  X,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { track } from '../lib/analytics';
 import {
@@ -25,17 +38,25 @@ interface PosterModalProps {
 interface PosterPreview {
   orientation: PosterOrientation;
   content: PosterContent;
+  theme: PosterTheme;
+  width: number;
+  height: number;
   file: File;
   url: string;
 }
 
+type CopiedAction = 'copy_image' | 'copy_link' | 'copy_caption' | null;
+
 export function PosterModal({ payload, defaultTheme, onClose }: PosterModalProps) {
   const [orientation, setOrientation] = useState<PosterOrientation>('portrait');
-  const [content, setContent] = useState<PosterContent>('summary');
+  const [content, setContent] = useState<PosterContent>('detailed');
+  const [posterTheme, setPosterTheme] = useState<PosterTheme>(defaultTheme);
   const [preview, setPreview] = useState<PosterPreview | null>(null);
   const [renderError, setRenderError] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [copiedAction, setCopiedAction] = useState<CopiedAction>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const copiedTimerRef = useRef<number | null>(null);
 
   const domains: [string] | [string, string] = payload.kind === 'single'
     ? [payload.result.displayDomain]
@@ -44,20 +65,31 @@ export function PosterModal({ payload, defaultTheme, onClose }: PosterModalProps
   const caption = payload.kind === 'single'
     ? shareResultCaption(payload.result)
     : [shareResultCaption(payload.left), shareResultCaption(payload.right)].join('\n');
-  const current = preview?.orientation === orientation && preview.content === content ? preview : null;
+  const current =
+    preview?.orientation === orientation &&
+    preview.content === content &&
+    preview.theme === posterTheme
+      ? preview
+      : null;
   const shareData = current ? { files: [current.file] } : null;
   const canShare = shareData && navigator.canShare?.(shareData);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
     const trigger = document.activeElement;
     const overflow = document.body.style.overflow;
-    dialog.showModal();
+    if (!dialog.open) dialog.showModal();
     document.body.style.overflow = 'hidden';
 
     return () => {
-      dialog.close();
+      if (dialog.open) dialog.close();
       document.body.style.overflow = overflow;
       if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true });
     };
@@ -67,15 +99,19 @@ export function PosterModal({ payload, defaultTheme, onClose }: PosterModalProps
     let cancelled = false;
     let url: string | undefined;
     setRenderError(false);
-    setPreview(null);
 
     const render = async () => {
       try {
-        await document.fonts.ready;
+        if (document.fonts?.ready) {
+          await Promise.race([
+            document.fonts.ready,
+            new Promise<void>((resolve) => window.setTimeout(resolve, 1200)),
+          ]);
+        }
         if (cancelled) return;
         const canvas = payload.kind === 'single'
-          ? renderSinglePosterCanvas(payload.result, orientation, defaultTheme, content)
-          : renderBattlePosterCanvas(payload.left, payload.right, orientation, defaultTheme, content);
+          ? renderSinglePosterCanvas(payload.result, orientation, posterTheme, content)
+          : renderBattlePosterCanvas(payload.left, payload.right, orientation, posterTheme, content);
         const blob = await posterBlob(canvas);
         if (cancelled) return;
         const name = payload.kind === 'single'
@@ -83,7 +119,15 @@ export function PosterModal({ payload, defaultTheme, onClose }: PosterModalProps
           : `${payload.left.domain}-vs-${payload.right.domain}`;
         const file = new File([blob], `pqc-${name}-${orientation}-${content}.png`, { type: 'image/png' });
         url = URL.createObjectURL(file);
-        setPreview({ orientation, content, file, url });
+        setPreview({
+          orientation,
+          content,
+          theme: posterTheme,
+          width: canvas.width,
+          height: canvas.height,
+          file,
+          url,
+        });
       } catch {
         if (!cancelled) setRenderError(true);
       }
@@ -93,7 +137,17 @@ export function PosterModal({ payload, defaultTheme, onClose }: PosterModalProps
       cancelled = true;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [payload, orientation, defaultTheme, content]);
+  }, [payload, orientation, posterTheme, content]);
+
+  const markCopied = (action: CopiedAction, message: string) => {
+    setCopiedAction(action);
+    setFeedback(message);
+    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    copiedTimerRef.current = window.setTimeout(() => {
+      setCopiedAction(null);
+      setFeedback('');
+    }, 1800);
+  };
 
   const copyText = async (
     text: string,
@@ -103,9 +157,9 @@ export function PosterModal({ payload, defaultTheme, onClose }: PosterModalProps
     try {
       await navigator.clipboard.writeText(text);
       track('poster_action', { action, kind: payload.kind, orientation, content });
-      setFeedback(message);
+      markCopied(action, message);
     } catch {
-      setFeedback('复制失败，请手动选中复制。');
+      setFeedback('复制失败，请手动复制');
     }
   };
 
@@ -114,9 +168,9 @@ export function PosterModal({ payload, defaultTheme, onClose }: PosterModalProps
     try {
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': current.file })]);
       track('poster_action', { action: 'copy_image', kind: payload.kind, orientation, content });
-      setFeedback('图片已复制');
+      markCopied('copy_image', '图片已复制');
     } catch {
-      setFeedback('浏览器无法复制图片，请使用下载。');
+      setFeedback('浏览器不支持复制图片，请直接下载');
     }
   };
 
@@ -127,16 +181,18 @@ export function PosterModal({ payload, defaultTheme, onClose }: PosterModalProps
       track('poster_action', { action: 'share', kind: payload.kind, orientation, content });
     } catch (error) {
       if (!(error instanceof DOMException && error.name === 'AbortError')) {
-        setFeedback('分享失败，请使用下载。');
+        setFeedback('分享失败，请使用下载');
       }
     }
   };
+
+  const displayPreview = current ?? preview;
 
   return (
     <dialog
       ref={dialogRef}
       className="poster-dialog"
-      aria-labelledby="poster-title"
+      aria-label="分享图片"
       onCancel={(event) => {
         event.preventDefault();
         onClose();
@@ -146,90 +202,156 @@ export function PosterModal({ payload, defaultTheme, onClose }: PosterModalProps
       }}
     >
       <div className="poster-sheet">
-        <header className="poster-header">
-          <h2 id="poster-title">分享检测结果</h2>
-          <button type="button" autoFocus aria-label="关闭分享窗口" className="poster-close" onClick={onClose}>
-            <X size={19} aria-hidden="true" />
+        <header className="poster-topbar">
+          <div className="poster-tags" aria-label="图片选项">
+            <button
+              type="button"
+              className="poster-toggle"
+              aria-label={`当前${content === 'detailed' ? '详细' : '摘要'}，点击切换`}
+              title="点击切换详细 / 摘要"
+              onClick={() => setContent((prev) => (prev === 'detailed' ? 'summary' : 'detailed'))}
+            >
+              <Layers size={13} aria-hidden="true" />
+              <span>{content === 'detailed' ? '详细' : '摘要'}</span>
+            </button>
+            <button
+              type="button"
+              className="poster-toggle"
+              aria-label={`当前${orientation === 'portrait' ? '竖版' : '横版'}，点击切换`}
+              title="点击切换竖版 / 横版"
+              onClick={() => setOrientation((prev) => (prev === 'portrait' ? 'landscape' : 'portrait'))}
+            >
+              {orientation === 'portrait' ? (
+                <RectangleVertical size={13} aria-hidden="true" />
+              ) : (
+                <RectangleHorizontal size={13} aria-hidden="true" />
+              )}
+              <span>{orientation === 'portrait' ? '竖版' : '横版'}</span>
+            </button>
+            <button
+              type="button"
+              className="poster-toggle"
+              aria-label={`当前${posterTheme === 'light' ? '浅色' : '深色'}，点击切换`}
+              title="点击切换浅色 / 深色"
+              onClick={() => setPosterTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
+            >
+              {posterTheme === 'light' ? (
+                <Sun size={13} aria-hidden="true" />
+              ) : (
+                <Moon size={13} aria-hidden="true" />
+              )}
+              <span>{posterTheme === 'light' ? '浅色' : '深色'}</span>
+            </button>
+          </div>
+
+          <button type="button" autoFocus aria-label="关闭" className="poster-close" onClick={onClose}>
+            <X size={18} aria-hidden="true" />
           </button>
         </header>
 
-        <div className="poster-body">
-          <div className="poster-preview" data-orientation={orientation}>
-            {current ? (
-              <img
-                src={current.url}
-                alt={`${domains.join(' / ')} 的分享图片`}
-                width={orientation === 'portrait' ? 1080 : 1200}
-                height={orientation === 'portrait' ? 1350 : 675}
-              />
-            ) : (
-              <p role="status">{renderError ? '无法生成图片' : '正在生成图片…'}</p>
-            )}
-          </div>
+        <div className="poster-stage" data-orientation={orientation}>
+          {displayPreview ? (
+            <img
+              src={displayPreview.url}
+              alt={`${domains.join(' / ')} 检测图片`}
+              width={displayPreview.width}
+              height={displayPreview.height}
+              data-updating={!current || undefined}
+            />
+          ) : (
+            <p role="status">{renderError ? '无法生成图片' : '正在生成…'}</p>
+          )}
+        </div>
 
-          <div className="poster-controls">
-            <div className="poster-settings">
-              <fieldset>
-                <legend>内容</legend>
-                <div className="poster-options">
-                  <button type="button" aria-pressed={content === 'summary'} onClick={() => setContent('summary')}>摘要</button>
-                  <button type="button" aria-pressed={content === 'detailed'} onClick={() => setContent('detailed')}>详细</button>
-                </div>
-              </fieldset>
-              <fieldset>
-                <legend>比例</legend>
-                <div className="poster-options">
-                  <button type="button" aria-pressed={orientation === 'portrait'} onClick={() => setOrientation('portrait')}>竖版</button>
-                  <button type="button" aria-pressed={orientation === 'landscape'} onClick={() => setOrientation('landscape')}>横版</button>
-                </div>
-              </fieldset>
-            </div>
-
-            <div className="poster-downloads">
-              {canShare && (
-                <button type="button" className="report-share" onClick={() => void shareImage()}>
-                  <Share size={16} aria-hidden="true" />
-                  分享图片
-                </button>
-              )}
+        <footer className="poster-footer">
+          <div className="poster-footer-links">
+            <button
+              type="button"
+              className="poster-ghost-btn"
+              disabled={!current}
+              data-copied={copiedAction === 'copy_image' || undefined}
+              onClick={() => void copyImage()}
+            >
+              {copiedAction === 'copy_image' ? <Check size={14} aria-hidden="true" /> : <ClipboardCopy size={14} aria-hidden="true" />}
+              <span>{copiedAction === 'copy_image' ? '已复制图片' : '复制图片'}</span>
+            </button>
+            <button
+              type="button"
+              className="poster-ghost-btn"
+              data-copied={copiedAction === 'copy_link' || undefined}
+              onClick={() => void copyText(shareUrl, '链接已复制', 'copy_link')}
+            >
+              {copiedAction === 'copy_link' ? <Check size={14} aria-hidden="true" /> : <Link2 size={14} aria-hidden="true" />}
+              <span>{copiedAction === 'copy_link' ? '已复制链接' : '复制链接'}</span>
+            </button>
+            <button
+              type="button"
+              className="poster-ghost-btn"
+              data-copied={copiedAction === 'copy_caption' || undefined}
+              onClick={() => void copyText(`${caption}\n${shareUrl}`, '文案已复制', 'copy_caption')}
+            >
+              {copiedAction === 'copy_caption' ? <Check size={14} aria-hidden="true" /> : <FileText size={14} aria-hidden="true" />}
+              <span>{copiedAction === 'copy_caption' ? '已复制文案' : '复制文案'}</span>
+            </button>
+            {canShare && (
               <a
-                className={canShare ? 'report-text-button' : 'report-share'}
+                className="poster-ghost-btn"
                 href={current?.url}
                 download={current?.file.name}
                 aria-disabled={!current}
-                onClick={() => {
+                onClick={(event) => {
+                  if (!current) {
+                    event.preventDefault();
+                    return;
+                  }
                   track('poster_action', { action: 'download', kind: payload.kind, orientation, content });
-                  setFeedback('正在下载 PNG');
+                  markCopied(null, '正在下载');
                 }}
               >
-                <Download size={16} aria-hidden="true" />
-                下载 PNG
+                <Download size={14} aria-hidden="true" />
+                <span>下载 PNG</span>
               </a>
-              <button type="button" className="report-text-button" disabled={!current} onClick={() => void copyImage()}>
-                <ClipboardCopy size={15} aria-hidden="true" />
-                复制图片
-              </button>
-            </div>
-
-            <div className="poster-link">
-              <button type="button" className="report-text-button" onClick={() => void copyText(shareUrl, '检测链接已复制', 'copy_link')}>
-                <Link2 size={16} aria-hidden="true" />
-                复制检测链接
-              </button>
-              <p>链接打开对应域名的检测页。图片保留本次结果。</p>
-              {feedback.startsWith('复制失败') && <a href={shareUrl}>{shareUrl}</a>}
-            </div>
-
-            <details className="poster-caption">
-              <summary>分享文案</summary>
-              <p>{caption}</p>
-              <button type="button" className="report-text-button" onClick={() => void copyText(caption + '\n' + shareUrl, '分享文案已复制', 'copy_caption')}>
-                复制文案
-              </button>
-            </details>
-            <p className="poster-feedback" role="status">{feedback}</p>
+            )}
           </div>
-        </div>
+
+          <div className="poster-footer-right">
+            {feedback && (
+              <span className="poster-feedback" role="status">
+                {feedback}
+                {feedback.startsWith('复制失败') && (
+                  <>
+                    {' '}
+                    <a className="poster-fallback-link" href={shareUrl}>{shareUrl}</a>
+                  </>
+                )}
+              </span>
+            )}
+            {canShare ? (
+              <button type="button" className="poster-save-btn" onClick={() => void shareImage()}>
+                <Share size={14} aria-hidden="true" />
+                <span>分享图片</span>
+              </button>
+            ) : (
+              <a
+                className="poster-save-btn"
+                href={current?.url}
+                download={current?.file.name}
+                aria-disabled={!current}
+                onClick={(event) => {
+                  if (!current) {
+                    event.preventDefault();
+                    return;
+                  }
+                  track('poster_action', { action: 'download', kind: payload.kind, orientation, content });
+                  markCopied(null, '正在下载 PNG');
+                }}
+              >
+                <Download size={14} aria-hidden="true" />
+                <span>下载 PNG</span>
+              </a>
+            )}
+          </div>
+        </footer>
       </div>
     </dialog>
   );

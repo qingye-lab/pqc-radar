@@ -22,3 +22,5 @@ export const PERSONAL_SITE_DOMAIN = extractHostname(PERSONAL_SITE_URL, 'yanqing.
 export const ITOOLS_BASE_URL = trimTrailingSlash(
   import.meta.env.VITE_ITOOLS_URL || DEFAULT_ITOOLS_URL
 );
+
+export const ITOOLS_DOMAIN = extractHostname(ITOOLS_BASE_URL, 'tools.yanqing.li');

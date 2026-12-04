@@ -4,7 +4,12 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createLocalRanking } from '../src/server/localRanking';
-import { orderRankedSites, parseRankPriorityDomains } from '../src/server/rankingOrder';
+import {
+  applyDomainDiversityCap,
+  orderRankedSites,
+  parseRankPriorityDomains,
+  registrableBaseDomain,
+} from '../src/server/rankingOrder';
 import { rankingDayStart, type RankedProbe } from '../src/shared/leaderboard';
 import { CHROME_P256_CA_EFFECTIVE_AT, scoringVersionAt } from '../src/shared/scoringPolicy';
 
@@ -113,6 +118,84 @@ describe('local ranking', () => {
     }
   });
 
+  it('caps subdomain flooding per registrable base domain while respecting configured priority domains', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'pqc-rank-flood-test-'));
+    directories.push(directory);
+    const store = createLocalRanking(join(directory, 'scores.sqlite'));
+    const today = new Date(rankingDayStart() + 1000).toISOString();
+    try {
+      for (const sub of ['s1', 's2', 's3', 's4', 's5']) {
+        await store.save(row(`${sub}.flood.example`, 100, today));
+      }
+      for (const sub of ['a', 'b', 'c']) {
+        await store.save(row(`${sub}.vip.example`, 98, today));
+      }
+      await store.save(row('legit.example', 90, today));
+
+      const defaultList = await store.list();
+      const floodDomains = defaultList.filter(({ domain }) => domain.endsWith('.flood.example'));
+      expect(floodDomains).toHaveLength(2);
+      expect(defaultList.filter(({ domain }) => domain.endsWith('.vip.example'))).toHaveLength(2);
+      expect(defaultList.some(({ domain }) => domain === 'legit.example')).toBe(true);
+
+      const prioritizedList = await store.list(['*.vip.example']);
+      expect(prioritizedList.filter(({ domain }) => domain.endsWith('.flood.example'))).toHaveLength(2);
+      expect(prioritizedList.filter(({ domain }) => domain.endsWith('.vip.example'))).toHaveLength(3);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('skips corrupt JSON rows gracefully in list() and findByDomains()', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'pqc-rank-corrupt-test-'));
+    directories.push(directory);
+    const path = join(directory, 'scores.sqlite');
+    const now = Date.now();
+    const today = new Date(now).toISOString();
+    const store = createLocalRanking(path);
+    try {
+      await store.save(row('healthy.example', 95, today));
+    } finally {
+      store.close();
+    }
+
+    const db = new DatabaseSync(path);
+    try {
+      db.prepare(
+        'INSERT INTO scored_leaderboard (scoring_version, domain, measured_at, score, payload) VALUES (?, ?, ?, ?, ?)'
+      ).run(scoringVersionAt(now), 'corrupt.example', now, 100, '{not valid json');
+    } finally {
+      db.close();
+    }
+
+    const reopened = createLocalRanking(path);
+    try {
+      expect((await reopened.list()).map(({ domain }) => domain)).toEqual(['healthy.example']);
+      expect((await reopened.findByDomains(['healthy.example', 'corrupt.example'])).map(({ domain }) => domain))
+        .toEqual(['healthy.example']);
+    } finally {
+      reopened.close();
+    }
+  });
+
+});
+
+it('handles two-part public suffixes in registrableBaseDomain and diversity capping', () => {
+  expect(registrableBaseDomain('a.corp.co.uk')).toBe('corp.co.uk');
+  expect(registrableBaseDomain('sub.tsinghua.edu.cn')).toBe('tsinghua.edu.cn');
+  expect(registrableBaseDomain('a.b.flood.example')).toBe('flood.example');
+
+  const capped = applyDomainDiversityCap([
+    { domain: 'a.corp.co.uk' },
+    { domain: 'b.corp.co.uk' },
+    { domain: 'c.corp.co.uk' },
+    { domain: 'a.other.co.uk' },
+  ]);
+  expect(capped.map(({ domain }) => domain)).toEqual([
+    'a.corp.co.uk',
+    'b.corp.co.uk',
+    'a.other.co.uk',
+  ]);
 });
 
 it('defaults to no hardcoded priority domains and parses configurable lists cleanly', () => {

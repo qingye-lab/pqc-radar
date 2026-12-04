@@ -1,11 +1,12 @@
-import { ArrowLeftRight, ArrowRight, Check, Image, Link2, Loader2 } from 'lucide-react';
+import { ArrowLeftRight, ArrowRight, Loader2, Share2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { track, type EventMap } from '../lib/analytics';
 import { checkDomain } from '../lib/api';
-import { certificateStatus, certificateValidity, formatCheckedAt, keyExchangeStatus, keyExchangeType, shareResultUrl } from '../lib/report';
-import { PERSONAL_SITE_DOMAIN } from '../shared/links';
+import { certificateStatus, certificateValidity, formatCheckedAt, keyExchangeStatus, keyExchangeType } from '../lib/report';
+import { PERSONAL_SITE_DOMAIN } from '../lib/links';
 import { BATTLE_PRESETS } from '../shared/presets';
 import type { ProbeResult } from '../shared/types';
+import { compareBattle } from '../shared/verdict';
 import { ResultStageSkeleton } from './ResultStage';
 
 interface BattleStageProps {
@@ -15,17 +16,22 @@ interface BattleStageProps {
   autoRunKey: number;
   onOpenBattlePoster: (left: ProbeResult, right: ProbeResult) => void;
   onResults: (results: ProbeResult[]) => void;
-  onNotify: (message: string, tone?: 'ok' | 'info' | 'error') => void;
+  onUrlSync?: (search: string) => void;
 }
 
 type Side = 'left' | 'right';
 
-function updateComparisonUrl(first: string, second: string) {
-  const url = new URL(window.location.href);
-  url.searchParams.delete('domain');
-  url.searchParams.delete('tab');
-  url.searchParams.set('pk', `${first},${second}`);
-  window.history.replaceState(null, '', url);
+function updateComparisonUrl(first: string, second: string): string | null {
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.delete('domain');
+    url.searchParams.delete('tab');
+    url.searchParams.set('pk', `${first},${second}`);
+    window.history.replaceState(null, '', url.toString());
+    return url.search;
+  } catch {
+    return null;
+  }
 }
 
 
@@ -36,13 +42,12 @@ export function BattleStage({
   autoRunKey,
   onOpenBattlePoster,
   onResults,
-  onNotify,
+  onUrlSync,
 }: BattleStageProps) {
   const [inputs, setInputs] = useState({ left: initialLeft, right: initialRight });
   const [results, setResults] = useState<[ProbeResult, ProbeResult] | null>(null);
   const [error, setError] = useState<{ side: Side; message: string } | null>(null);
   const [loading, setLoading] = useState(false);
-  const [copiedUrl, setCopiedUrl] = useState('');
   const leftRef = useRef<HTMLInputElement>(null);
   const rightRef = useRef<HTMLInputElement>(null);
   const request = useRef<AbortController | null>(null);
@@ -82,6 +87,16 @@ export function BattleStage({
       setLoading(false);
       const available = [first, second].filter((result): result is ProbeResult => result.ok);
       if (available.length) onResults(available);
+      if (!first.ok && !second.ok) {
+        const rateLimited = first.code === 'RATE_LIMITED' || second.code === 'RATE_LIMITED';
+        track('battle_run', {
+          source,
+          outcome: rateLimited ? 'rate_limited' : 'error',
+          error_code: rateLimited ? 'RATE_LIMITED' : first.code,
+        });
+        showError('left', `${a}：${first.error}；${b}：${second.error}`);
+        return;
+      }
       if (!first.ok) {
         track('battle_run', {
           source,
@@ -107,14 +122,21 @@ export function BattleStage({
 
       setResults([first, second]);
       setInputs({ left: first.displayDomain, right: second.displayDomain });
-      updateComparisonUrl(first.displayDomain, second.displayDomain);
+      const search = updateComparisonUrl(first.displayDomain, second.displayDomain);
+      if (search !== null) onUrlSync?.(search);
     },
-    [onResults]
+    [onResults, onUrlSync]
   );
 
   useEffect(() => {
     void runBattle(initialLeft, initialRight, false, initialSource);
-    return () => request.current?.abort();
+    return () => {
+      if (request.current) {
+        request.current.abort();
+        request.current = null;
+        setLoading(false);
+      }
+    };
   }, [autoRunKey, initialLeft, initialRight, initialSource, runBattle]);
 
   const swapDomains = () => {
@@ -122,22 +144,12 @@ export function BattleStage({
     setError(null);
     if (results && inputs.left === results[0].displayDomain && inputs.right === results[1].displayDomain) {
       setResults([results[1], results[0]]);
-      updateComparisonUrl(results[1].displayDomain, results[0].displayDomain);
+      const search = updateComparisonUrl(results[1].displayDomain, results[0].displayDomain);
+      if (search !== null) onUrlSync?.(search);
     }
   };
 
-  const shareUrl = results ? shareResultUrl([results[0].displayDomain, results[1].displayDomain]) : '';
-  const copyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      setCopiedUrl(shareUrl);
-      track('share_link', { surface: 'battle' });
-      onNotify('对比链接已复制');
-    } catch {
-      onNotify('复制链接失败', 'error');
-    }
-  };
-
+  const comparison = results ? compareBattle(results[0], results[1]) : null;
   const rows = results && [
     { label: '评分版本', values: results.map(({ verdict }) => verdict.scoringVersion) },
     { label: '检测评分', values: results.map(({ verdict }) => `${verdict.grade} · ${verdict.score} / 100`) },
@@ -159,7 +171,6 @@ export function BattleStage({
     <div className="scan-workspace">
       <section aria-labelledby="comparison-title">
         <h1 id="comparison-title" className="page-title">双域对比</h1>
-        <p className="intro-description">同时检测两个网站，比较密钥交换、协议与证书。</p>
         <form
           className="compare-form"
           onSubmit={(event) => {
@@ -206,11 +217,10 @@ export function BattleStage({
           </button>
         </form>
         {error && <p id="battle-error" className="scan-error" role="alert">{error.message}</p>}
-        <p className="ranking-note mt-2">手动检测的公开域名与分数可列入排行。</p>
         <div className="domain-examples compare-examples">
           <span>试测</span>
           {BATTLE_PRESETS.map(({ left, right }) => (
-            <button key={left} type="button" disabled={loading} onClick={() => void runBattle(left, right, true, 'preset')} translate="no">
+            <button key={`${left}-${right}`} type="button" disabled={loading} onClick={() => void runBattle(left, right, true, 'preset')} translate="no">
               {left} / {right}
             </button>
           ))}
@@ -218,10 +228,14 @@ export function BattleStage({
       </section>
 
       {loading && !results && <ResultStageSkeleton />}
-      {results && rows && (
+      {results && rows && comparison && (
         <section className="report animate-fade-up" aria-labelledby="comparison-result" aria-busy={loading}>
           <div className="comparison-heading">
-            <h2 id="comparison-result">检测结果</h2>
+            <h2 id="comparison-result" className="sr-only">检测结果</h2>
+            <p className="comparison-verdict">
+              <strong>{comparison.headline}</strong>
+              <span> · {comparison.subline}</span>
+            </p>
           </div>
           <table className="comparison-table">
             <thead>
@@ -245,16 +259,11 @@ export function BattleStage({
               ))}
             </tbody>
           </table>
-          <div className="report-actions">
-            <div className="report-action-group">
-              <button type="button" className="report-share" onClick={() => onOpenBattlePoster(...results)}>
-                <Image size={16} aria-hidden="true" /> 分享图片
-              </button>
-              <button type="button" className="report-text-button" onClick={() => void copyLink()}>
-                {copiedUrl === shareUrl ? <Check size={16} aria-hidden="true" /> : <Link2 size={16} aria-hidden="true" />}
-                {copiedUrl === shareUrl ? '链接已复制' : '复制链接'}
-              </button>
-            </div>
+          <div className="report-bar report-bar-end">
+            <button type="button" className="report-share-btn" onClick={() => onOpenBattlePoster(...results)}>
+              <Share2 size={14} strokeWidth={1.85} aria-hidden="true" />
+              <span>分享</span>
+            </button>
           </div>
         </section>
       )}

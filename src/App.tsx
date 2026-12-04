@@ -1,17 +1,21 @@
 import { ArrowRight, Loader2, Moon, Sun, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { BattleStage } from './components/BattleStage';
 import { LeaderboardPanel, type LeaderboardFilter } from './components/LeaderboardPanel';
 import { MythBusterSection } from './components/MythBusterSection';
-import { PosterModal, type PosterPayload } from './components/PosterModal';
+import type { PosterPayload } from './components/PosterModal';
 import { QingyeFooter } from './components/QingyeFooter';
 import { ResultStage, ResultStageSkeleton, type DetailTab } from './components/ResultStage';
 import { ToastBanner, type ToastState } from './components/Toast';
 import { track, trackPageView, type EventMap } from './lib/analytics';
 import { checkDomain } from './lib/api';
+import { PERSONAL_SITE_DOMAIN } from './lib/links';
 import { rankingDayEnd, rankingDayStart, type LeaderboardResponse } from './shared/leaderboard';
-import { PERSONAL_SITE_DOMAIN } from './shared/links';
 import type { ProbeResult } from './shared/types';
+
+const PosterModal = lazy(() =>
+  import('./components/PosterModal').then((m) => ({ default: m.PosterModal }))
+);
 
 type AppMode = 'single' | 'battle';
 type ThemeMode = 'light' | 'dark';
@@ -81,8 +85,10 @@ export default function App() {
   const [sessionResults, setSessionResults] = useState<ProbeResult[]>([]);
   const [rankingDay, setRankingDay] = useState(rankingDayStart);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const initializedRef = useRef(false);
+  const pageViewTrackedRef = useRef(false);
+  const lastSyncedSearchRef = useRef(typeof window !== 'undefined' ? window.location.search : '');
 
+  const [rescanRetryAfter, setRescanRetryAfter] = useState<{ domain: string; seconds: number; at: number } | null>(null);
   const [posterPayload, setPosterPayload] = useState<PosterPayload | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -123,9 +129,14 @@ export default function App() {
       const url = new URL(window.location.href);
       mutate(url.searchParams);
       window.history.replaceState(null, '', url.toString());
+      lastSyncedSearchRef.current = url.search;
     } catch {
       // Ignore
     }
+  }, []);
+
+  const handleSyncSearch = useCallback((search: string) => {
+    lastSyncedSearchRef.current = search;
   }, []);
 
   const refreshLeaderboard = useCallback(async () => {
@@ -150,12 +161,13 @@ export default function App() {
   }, [refreshLeaderboard]);
 
   useEffect(() => {
+    const delay = Math.max(1000, rankingDayEnd(rankingDay) - Date.now() + 1000);
     const timer = window.setTimeout(() => {
       const nextDay = rankingDayStart();
       setRankingDay(nextDay);
       setSessionResults((results) => results.filter(({ checkedAt }) => Date.parse(checkedAt) >= nextDay));
       void refreshLeaderboard();
-    }, rankingDayEnd(rankingDay) - Date.now());
+    }, delay);
     return () => window.clearTimeout(timer);
   }, [rankingDay, refreshLeaderboard]);
 
@@ -164,7 +176,9 @@ export default function App() {
       const byDomain = new Map(previous.map((result) => [result.domain, result]));
       for (const result of probes) {
         const saved = byDomain.get(result.domain);
-        if (!saved || saved.checkedAt <= result.checkedAt) byDomain.set(result.domain, result);
+        if (!saved || Date.parse(saved.checkedAt) <= Date.parse(result.checkedAt)) {
+          byDomain.set(result.domain, result);
+        }
       }
       return [...byDomain.values()];
     });
@@ -225,8 +239,20 @@ export default function App() {
             error_code: response.code,
           });
         }
+        if (source === 'rescan' || response.code === 'RATE_LIMITED') {
+          showToast(response.error, 'error');
+        }
+        if (response.code === 'RATE_LIMITED' && response.retryAfterSec) {
+          setRescanRetryAfter({
+            domain: (response.domain ?? cleaned).toLowerCase(),
+            seconds: response.retryAfterSec,
+            at: Date.now(),
+          });
+        }
         setError(response.error);
-        inputRef.current?.focus();
+        if (source !== 'rescan') {
+          inputRef.current?.focus();
+        }
         return;
       }
 
@@ -240,6 +266,7 @@ export default function App() {
         });
       }
 
+      setRescanRetryAfter((prev) => (prev && prev.domain === response.domain ? null : prev));
       setResult(response);
       rememberResults([response]);
 
@@ -250,12 +277,13 @@ export default function App() {
         });
       }
     },
-    [rememberResults, updateUrlParams]
+    [rememberResults, showToast, updateUrlParams]
   );
 
   // Initial deep-link & popstate sync
   useEffect(() => {
     const syncFromUrl = () => {
+      lastSyncedSearchRef.current = window.location.search;
       const params = new URLSearchParams(window.location.search);
       const pkParam = params.get('pk');
       const domainParam = params.get('domain');
@@ -281,18 +309,27 @@ export default function App() {
       });
     };
 
-    if (!initializedRef.current) {
-      initializedRef.current = true;
+    const handlePopState = () => {
+      if (window.location.search === lastSyncedSearchRef.current) return;
+      syncFromUrl();
+    };
+
+    if (!pageViewTrackedRef.current) {
+      pageViewTrackedRef.current = true;
       const params = new URLSearchParams(window.location.search);
       const initialMode = params.get('pk')?.includes(',') ? 'battle' : 'single';
       const initialTheme =
         document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
       trackPageView(window.location.href, { mode: initialMode, theme: initialTheme });
-      syncFromUrl();
     }
 
-    window.addEventListener('popstate', syncFromUrl);
-    return () => window.removeEventListener('popstate', syncFromUrl);
+    syncFromUrl();
+
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      cancelScan();
+    };
   }, [cancelScan, handleScan]);
 
   const switchToSingle = useCallback(() => {
@@ -373,15 +410,10 @@ export default function App() {
     void handleScan(domainInput, { source: 'form' });
   };
 
-  const handleStartBattleFromDomain = useCallback((domain: string) => {
-    const rival = domain === DEFAULT_DOMAIN ? DEFAULT_RIVAL_DOMAIN : DEFAULT_DOMAIN;
-    cancelScan();
-    setBattlePair({ left: domain, right: rival });
-    setBattleSource('result_cta');
-    setBattleAutoRunKey((k) => k + 1);
-    setMode('battle');
+  const handleProbeFromLeaderboard = useCallback((domain: string) => {
     window.scrollTo({ top: 0, behavior: getScrollBehavior() });
-  }, [cancelScan]);
+    void handleScan(domain, { source: 'leaderboard' });
+  }, [handleScan]);
 
   const handleOpenBattlePoster = useCallback(
     (left: ProbeResult, right: ProbeResult) => {
@@ -449,9 +481,6 @@ export default function App() {
                 <h1 id="scan-title" className="page-title">
                   网站支持<br />后量子加密吗？
                 </h1>
-                <p className="intro-description">
-                  输入域名，实测 HTTPS 握手是否采用后量子密钥交换。
-                </p>
 
                 <form onSubmit={handleFormSubmit} className="scan-form">
                   <label htmlFor="domain-input" className="sr-only">要检测的公网域名</label>
@@ -515,19 +544,15 @@ export default function App() {
                     </button>
                   ))}
                 </div>
-                {(!leaderboard || leaderboard.ranking.status === 'ready') && (
-                  <p className="ranking-note">手动检测的公开域名与分数会列入排行。</p>
-                )}
               </div>
 
-              <figure className="signal-figure">
+              <figure className="signal-figure" aria-label="TLS 1.3 密钥交换轨道示意">
                 <div className="signal-grid" aria-hidden="true" />
                 <div className="signal-orbits" aria-hidden="true">
                   {[1, 2, 3, 4, 5].map((ring) => <i key={ring} style={{ '--ring': ring } as React.CSSProperties} />)}
                   <span />
                 </div>
                 <span className="signal-protocol" translate="no">TLS 1.3</span>
-                <figcaption>密钥交换示意</figcaption>
               </figure>
             </section>
 
@@ -541,13 +566,13 @@ export default function App() {
                   activeTab={activeTab}
                   onTabChange={handleTabChange}
                   rescanning={scanning}
+                  rescanRetryAfter={rescanRetryAfter?.domain === result.domain ? rescanRetryAfter : null}
                   onRescan={(domain) => void handleScan(domain, { forceRefresh: true, source: 'rescan' })}
                   onQuickScan={(domain) => void handleScan(domain, { source: 'suggested' })}
                   onOpenPoster={(report) => {
                     track('poster_action', { action: 'open', kind: 'single' });
                     setPosterPayload({ kind: 'single', result: report });
                   }}
-                  onStartBattle={handleStartBattleFromDomain}
                   onNotify={showToast}
                 />
               )
@@ -561,7 +586,7 @@ export default function App() {
             autoRunKey={battleAutoRunKey}
             onOpenBattlePoster={handleOpenBattlePoster}
             onResults={rememberResults}
-            onNotify={showToast}
+            onUrlSync={handleSyncSearch}
           />
         )}
 
@@ -571,6 +596,8 @@ export default function App() {
           rankingDay={rankingDay}
           filter={leaderboardFilter}
           onFilterChange={handleFilterChange}
+          onProbeDomain={handleProbeFromLeaderboard}
+          probing={scanning}
         />
         <MythBusterSection />
       </main>
@@ -578,11 +605,13 @@ export default function App() {
       <QingyeFooter />
 
       {posterPayload && (
-        <PosterModal
-          payload={posterPayload}
-          defaultTheme={theme}
-          onClose={() => setPosterPayload(null)}
-        />
+        <Suspense fallback={null}>
+          <PosterModal
+            payload={posterPayload}
+            defaultTheme={theme}
+            onClose={() => setPosterPayload(null)}
+          />
+        </Suspense>
       )}
       <ToastBanner toast={toast} />
     </div>

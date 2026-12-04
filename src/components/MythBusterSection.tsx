@@ -62,7 +62,7 @@ export function MythBusterSection() {
             {sources && (
               <ul className="method-sources" aria-label="原始资料">
                 {sources.map(({ label, url }) => (
-                  <li key={url}><a href={url} target="_blank" rel="noreferrer">{label}</a></li>
+                  <li key={url}><a href={url} target="_blank" rel="noopener noreferrer">{label}</a></li>
                 ))}
               </ul>
             )}

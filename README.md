@@ -4,7 +4,7 @@
 
 ## 核心特性
 
-- **真实实时 TLS 1.3 后量子探测**：直接解析协商的密钥交换组（`X25519MLKEM768`、`SecP256r1MLKEM768`、`X25519` 等）、密码套件、ALPN、完整 X.509 证书链（含精确 RSA 位数 / ECDSA 曲线 / Ed25519 公钥类型与剩余天数）及真实握手延迟。
+- **真实实时 TLS 1.3 后量子探测**：默认发送双 `key_share`（`*X25519MLKEM768` + `*X25519`），遇到 PQC ClientHello 不兼容站点时自动回退经典组完成探测并标记；直接解析协商的密钥交换组（`X25519MLKEM768`、`SecP256r1MLKEM768`、`X25519` 等）、密码套件、ALPN、完整 X.509 证书链（含精确 RSA 位数 / ECDSA 曲线 / Ed25519 / Ed448 / ML-DSA 公钥类型与剩余天数）及真实握手延迟。
 - **纵深 SSRF 防护**：握手前先执行 DNS 全记录解析并校验所有 IPv4/IPv6 地址（拦截私有网段、回环、链路本地、CGNAT、ULA、多播及云元数据 `169.254.169.254`），直接向已校验的安全 IP 发起带 SNI 的 TLS 连接，防止 DNS Rebinding。
 - **零门槛本地开发与 Vercel 同构**：共享探针模块 `src/server/probe.ts` 同时被 Vercel Serverless Function（`api/check.ts`）与 Vite 开发中间件复用，`pnpm dev` 开箱即跑真实 TLS 探针。
 - **检测报告与分享**：展示密钥交换组、证书校验、有效期、连接协议、密码套件和握手耗时。支持双域对比，导出摘要或详细 PNG（竖版 1080×1350、横版 1200×675），或复制可复查的域名链接。
@@ -47,7 +47,7 @@ VITE_UMAMI_WEBSITE_ID=4f0f35e4-9916-460d-9544-8a70419b62d1
 
 ## 防刷与接口保护
 
-- **多层限流（`src/server/rateLimit.ts`）**：生产环境配置 Upstash Redis 后自动使用原子 Lua 窗口限流（Redis 不可用或本地开发时自动降级为有界内存限流），IP 经 HMAC 哈希后存储。
+- **多层限流（`src/server/rateLimit.ts`）**：生产环境配置 Upstash Redis 后自动使用原子 Lua 窗口限流（Redis 不可用或本地开发时自动降级为有界内存限流），IP 经 HMAC 哈希后存储；支持通过 `PQC_TRUST_PROXY`（`vercel` | `cloudflare` | `proxy` | `none`）控制反向代理 IP 信任模式，防止伪造转发头绕过限流。
   - `GET /api/check`：60 次/分钟；缓存未命中的实时 TLS 探测 30 次/分钟。
   - `POST /api/check`（写入公开排行）：15 次/分钟、60 次/10 分钟。
   - `?refresh=1`（强制重测）：单 IP 6 次/分钟 + 单域名全局 30 秒冷却。
@@ -64,10 +64,10 @@ VITE_UMAMI_WEBSITE_ID=4f0f35e4-9916-460d-9544-8a70419b62d1
 | 传输协议 | 20 | TLS 1.3 得 20 分，TLS 1.2 得 12 分，旧版或未知版本得 0 分。参考 [TLS 1.3](https://www.rfc-editor.org/info/rfc9846/) 和 [IETF TLS 安全建议](https://www.rfc-editor.org/info/rfc9325/)。 |
 | 密钥交换 | 30 | RFC 10024 混合组得 30 分，其他已识别的 TLS 1.3 ML-KEM 组得 24 分，经典 ECDHE 得 18 分，旧 Kyber 草案组或 TLS 1.3 临时有限域 DH 得 14 分。TLS 1.2 协商已废弃的静态 RSA 或有限域 DH，以及无法确认的组得 0 分。参考 [RFC 10024](https://datatracker.ietf.org/doc/html/rfc10024) 和 [RFC 10015](https://datatracker.ietf.org/doc/html/rfc10015)。 |
 | 密码套件 | 15 | AES-GCM、ChaCha20-Poly1305 或标准认证标签的 AES-CCM 得 15 分，CCM_8 得 9 分，CBC 得 6 分，弱套件或无法确认的套件得 0 分。ALPN 单独展示。 |
-| 探针证书校验 | 20 | Node.js／OpenSSL 校验通过得 20 分，证书剩余不超过 7 天得 17 分，校验失败得 0 分。 |
-| 网站证书公钥 | 15 | ECDSA P-384/P-521 或 RSA-3072 及以上得 15 分。P-256 叶证书或达到 2048 位但不足 3072 位的 RSA 叶证书得 12 分。超出本评分可判定范围得 8 分，缺失公钥或者 RSA 低于最低位数得 0 分。参考 [CA/Browser Forum 基线](https://cabforum.org/working-groups/server/baseline-requirements/requirements/) 与 [Let’s Encrypt 换证建议](https://letsencrypt.org/2026/12/03/crypto-algorithms.html)。 |
+| 探针证书校验 | 20 | Node.js／OpenSSL 校验通过得 20 分，证书剩余不超过 7 天得 17 分（扣分且无法获评 S 级），校验失败得 0 分。 |
+| 网站证书公钥 | 15 | ECDSA P-384/P-521、RSA-3072 及以上、Ed448 或 ML-DSA 叶证书得 15 分。P-256、Ed25519 或达到 2048 位但不足 3072 位的 RSA 叶证书纳入公开基线识别与评分（如 P-256 / RSA-2048 得 12 分）。超出本评分可判定范围得 8 分，缺失公钥或者 RSA 低于最低位数得 0 分。参考 [CA/Browser Forum 基线](https://cabforum.org/working-groups/server/baseline-requirements/requirements/) 与 [Let’s Encrypt 换证建议](https://letsencrypt.org/2026/12/03/crypto-algorithms.html)。 |
 
-最终分取五项合计与安全上限中的较小值。最终分决定等级，S 为 90–100 分，A 为 75–89 分，B 为 55–74 分，C 为 35–54 分，F 为 0–34 分。废弃协议、弱套件或观测到的弱 RSA 公钥最高 F（34 分）。探针校验失败、到期后命中 Chrome CA 规则或协商了已废弃的 TLS 1.2 密钥交换最高 C（54 分）。证据不足或使用较旧配置最高 B（74 分）。具备已识别密钥组的其他 TLS 1.3 连接最高 A（89 分）。S 要求本次协商标准化混合组和现代 AEAD，探针证书校验通过、CA 证据完整且未命中迁移规则，叶证书符合公钥基线。
+最终分取五项合计与安全上限中的较小值。最终分决定等级，S 为 90–100 分，A 为 75–89 分，B 为 55–74 分，C 为 35–54 分，F 为 0–34 分。废弃协议、弱套件或观测到的弱 RSA 公钥最高 F（34 分）。探针校验失败、到期后命中 Chrome CA 规则或协商了已废弃的 TLS 1.2 密钥交换最高 C（54 分）。证据不足或使用较旧配置最高 B（74 分）。具备已识别密钥组的其他 TLS 1.3 连接最高 A（89 分）。S 要求本次协商标准化混合组和现代 AEAD，探针证书校验通过且有效期剩余超过 7 天、CA 证据完整且未命中迁移规则，叶证书符合公钥基线。
 
 观测到 P-256 CA 时，按量子锁规则，在 2027 年 3 月 15 日 UTC 前最高 A，到期后最高 C。Chrome 的实际结果随它采用的证书链而定。[Chrome 官方公告](https://blog.google/security/keeping-https-connections-safe-in-chrome/)
 
@@ -75,13 +75,30 @@ VITE_UMAMI_WEBSITE_ID=4f0f35e4-9916-460d-9544-8a70419b62d1
 
 ## 排行存储
 
-本地开发默认用 SQLite 持久化在 `.pqc-data/leaderboard.sqlite`。可用 `PQC_RANKING_DB` 指定其他路径。服务器仅记录主动提交的成功检测，保留每个域名最新结果，展示 UTC 当天且使用同一评分版本的最高分 100 个域名。UTC 零点清空榜面，Redis 记录按此时间自动到期，SQLite 在下一次榜单读写时清理过期条目。记录字段包含公开域名、检测时间、评级、分数及少量握手摘要。
+本地开发默认用 SQLite 持久化在 `.pqc-data/leaderboard.sqlite`。可用 `PQC_RANKING_DB` 指定其他路径。服务器仅记录主动提交的成功检测，保留每个域名最新结果，并对同一主域下的子域入榜数量实施防刷榜上限，展示 UTC 当天且使用同一评分版本的最高分 100 个域名。UTC 零点清空榜面，Redis 记录按此时间自动到期，SQLite 在下一次榜单读写时清理过期条目。记录字段包含公开域名、检测时间、评级、分数及少量握手摘要。
 
 Vercel 可通过集成 Upstash Redis 启用公开排行，使用集成自动注入的 `KV_REST_API_URL` 和 `KV_REST_API_TOKEN`，也可手动配置 `UPSTASH_REDIS_REST_URL` 和 `UPSTASH_REDIS_REST_TOKEN`。未配置或不可用时，可查看本次会话的检测排行。榜单的「查看」直接展开已存的协议、密钥交换、证书校验和检测时间，域名指向原网站。榜单浏览与展开结果均不发起新探测。
 
-同分优先排序仅在后端控制，默认不启用且不向前端暴露。如需配置，可通过环境变量 `PQC_RANK_PRIORITY_DOMAINS` 传入域名列表（支持逗号/空格分隔或 JSON 数组，如 `example.com,*.example.com`），精确域名只匹配自身，`*.example.com` 只匹配子域，留空关闭。优先规则仅用于同分排序，分数较高的站点始终排在前面。热门榜自动拉取 Tranco 前 100 名，来源暂不可用时显示最近取得的榜单和发布日期，检测成绩仍仅展示 UTC 当天数据。
+同分优先排序仅在后端控制，默认不启用且不向前端暴露。如需配置，可通过环境变量 `PQC_RANK_PRIORITY_DOMAINS` 传入域名列表（支持逗号/空格分隔或 JSON 数组，如 `example.com,*.example.com`），精确域名只匹配自身，`*.example.com` 只匹配子域，留空关闭。优先规则仅用于同分排序，分数较高的站点始终排在前面。热门榜自动拉取 Tranco 前 100 名（配置 Upstash Redis 后自动共享 Redis 缓存以降低冷启动与上游抓取开销），来源暂不可用时显示最近取得的榜单和发布日期，检测成绩仍仅展示 UTC 当天数据。
 
 链接预览封面使用 Vercel 提供的公开域名。自定义部署域名可配置 `VITE_SITE_URL`，例如 `https://example.com`。
+
+### 热门站点定时预热与手动回填
+
+项目内置热门域名预热任务（`api/cron/warm-popular.ts` / `src/server/warmPopular.ts`），按 Tranco Top 100 排名顺序自动实测并写入当日榜单存储（已测域名自动跳过，非 HTTPS 基础设施域名快速超时失败），避免每日 UTC 零点切榜后榜单为空：
+
+- **Vercel Cron 定时执行**：`vercel.json` 已配置每日 **UTC 00:01** 与 **UTC 00:06**（补齐第一轮预算内未测完的剩余域名）自动触发 `/api/cron/warm-popular`。请在 Vercel Project Settings → Environment Variables 配置 `CRON_SECRET`，Vercel Cron 会自动携带 `Authorization: Bearer <CRON_SECRET>` 调用；未配置时接口默认返回 `503` 拒绝执行。
+- **本地或部署后手动回填**：
+
+```bash
+# 直接回填（若配置了 Upstash Redis 则写入 Redis，否则写入本地 .pqc-data/leaderboard.sqlite；可加 --local 强制本地）
+pnpm warm:popular
+
+# 远程分段调用生产环境 /api/cron/warm-popular 直至全部 Top 100 完成（自动读取 CRON_SECRET，也可用 --secret 指定）
+pnpm warm:popular -- --remote https://pqc.yanqing.li
+```
+
+支持可选参数：`--limit <n>`、`--offset <n>`、`--concurrency <n>`、`--force`（强制重测今日已有结果）与 `--local`。
 
 ## 测试与实测验证
 

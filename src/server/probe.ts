@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import tls from 'node:tls';
 import type { DetailedPeerCertificate } from 'node:tls';
-import { normalizeDomain, selectSafeIp } from '../shared/domain.js';
+import { normalizeDomain, selectSafeIps } from '../shared/domain.js';
 import { rankingDayStart } from '../shared/leaderboard.js';
 import { scoringVersionAt } from '../shared/scoringPolicy.js';
 import type {
@@ -26,11 +26,20 @@ const MAX_CACHE_ENTRIES = 500;
 const MAX_CONCURRENT_PROBES = 12;
 const MAX_RAW_DOMAIN_LENGTH = 300;
 const TLS_TIMEOUT_MS = 5000;
+const CLASSICAL_FALLBACK_TIMEOUT_MS = 2500;
+const SECONDARY_IP_TIMEOUT_MS = 2500;
+const MAX_PROBE_TARGETS = 2;
+const MAX_LIVE_PROBE_BUDGET_MS = 9000;
 const DNS_TIMEOUT_MS = 3500;
-const TLS_GROUPS = [
-  'X25519MLKEM768', 'SecP256r1MLKEM768', 'SecP384r1MLKEM1024',
-  'X25519', 'prime256v1', 'secp384r1', 'secp521r1', 'X448',
+
+export const TLS_GROUPS = [
+  '*X25519MLKEM768', 'SecP256r1MLKEM768', 'SecP384r1MLKEM1024',
+  '*X25519', 'prime256v1', 'secp384r1', 'secp521r1', 'X448',
   'ffdhe2048', 'ffdhe3072', 'ffdhe4096', 'ffdhe6144', 'ffdhe8192',
+].join(':');
+
+export const CLASSICAL_TLS_GROUPS = [
+  'X25519', 'prime256v1', 'secp384r1', 'secp521r1', 'X448',
 ].join(':');
 
 interface CacheEntry {
@@ -190,7 +199,7 @@ function isSelfSignedCertificate(raw?: Buffer): boolean {
   }
 }
 
-function extractCertChain(leafCert: DetailedPeerCertificate): CertInfo[] {
+export function extractCertChain(leafCert: DetailedPeerCertificate): CertInfo[] {
   const rawChain: DetailedPeerCertificate[] = [];
   const seen = new Set<string>();
 
@@ -213,9 +222,13 @@ function extractCertChain(leafCert: DetailedPeerCertificate): CertInfo[] {
 
   const now = Date.now();
   return rawChain.map((cert, idx): CertInfo => {
-    const validFromDate = cert.valid_from ? new Date(cert.valid_from) : new Date(now);
-    const validToDate = cert.valid_to ? new Date(cert.valid_to) : new Date(now);
-    const daysRemaining = Math.floor((validToDate.getTime() - now) / (1000 * 60 * 60 * 24));
+    const validFromMs = cert.valid_from ? Date.parse(cert.valid_from) : Number.NaN;
+    const validToMs = cert.valid_to ? Date.parse(cert.valid_to) : Number.NaN;
+    const hasValidFrom = Number.isFinite(validFromMs);
+    const hasValidTo = Number.isFinite(validToMs);
+    const daysRemaining = hasValidTo
+      ? Math.floor((validToMs - now) / (1000 * 60 * 60 * 24))
+      : 0;
 
     const subjectCN =
       getCertField(cert.subject, 'CN') ||
@@ -250,9 +263,9 @@ function extractCertChain(leafCert: DetailedPeerCertificate): CertInfo[] {
       subjectO,
       issuerCN,
       issuerO,
-      validFrom: Number.isNaN(validFromDate.getTime()) ? '' : validFromDate.toISOString(),
-      validTo: Number.isNaN(validToDate.getTime()) ? '' : validToDate.toISOString(),
-      daysRemaining: Number.isFinite(daysRemaining) ? daysRemaining : 0,
+      validFrom: hasValidFrom ? new Date(validFromMs).toISOString() : '',
+      validTo: hasValidTo ? new Date(validToMs).toISOString() : '',
+      daysRemaining,
       publicKeyType: keyInfo.publicKeyType,
       publicKeyDetail: keyInfo.publicKeyDetail,
       keyBits: keyInfo.keyBits,
@@ -263,20 +276,39 @@ function extractCertChain(leafCert: DetailedPeerCertificate): CertInfo[] {
   });
 }
 
-function buildKeyExchangeInfo(
+export function buildKeyExchangeInfo(
   ephemeral: tls.EphemeralKeyInfo | object | null,
   protocol: string,
   cipherName: string,
 ): KeyExchangeInfo {
   if (!ephemeral || Object.keys(ephemeral).length === 0) {
-    const staticRsa = protocol === 'TLSv1.2' && isStaticRsaCipher(cipherName);
+    if (protocol === 'TLSv1.2' && isStaticRsaCipher(cipherName)) {
+      return {
+        name: 'RSA (Static)',
+        type: 'RSA',
+        size: null,
+        isPostQuantum: false,
+        isHybrid: false,
+        summary: '静态 RSA 密钥交换',
+      };
+    }
+    if (protocol === 'TLSv1.2' && /^TLS_ECDH_/i.test(cipherName)) {
+      return {
+        name: 'ECDH (Static)',
+        type: 'ECDH',
+        size: null,
+        isPostQuantum: false,
+        isHybrid: false,
+        summary: '静态 ECDH 密钥交换（无前向保密）',
+      };
+    }
     return {
-      name: staticRsa ? 'RSA (Static)' : 'Unknown',
-      type: staticRsa ? 'RSA' : 'Unknown',
+      name: 'Unknown',
+      type: 'Unknown',
       size: null,
       isPostQuantum: false,
       isHybrid: false,
-      summary: staticRsa ? '静态 RSA 密钥交换' : '未能读取协商密钥组',
+      summary: '未能读取协商密钥组',
     };
   }
 
@@ -357,10 +389,13 @@ function inferEdgeVendor(chain: CertInfo[], domain: string): string | null {
   return chain[0]?.issuerO || chain[0]?.issuerCN || null;
 }
 
-function performTlsHandshake(
-  safeIp: string,
-  domain: string
-): Promise<{
+export interface TlsHandshakeOptions {
+  port?: number;
+  ecdhCurve?: string;
+  timeoutMs?: number;
+}
+
+export interface TlsHandshakeResult {
   protocol: string;
   keyExchange: KeyExchangeInfo;
   cipher: CipherInfo;
@@ -369,22 +404,33 @@ function performTlsHandshake(
   authorizationError: string | null;
   latencyMs: number;
   chain: CertInfo[];
-}> {
+}
+
+export function performTlsHandshake(
+  safeIp: string,
+  domain: string,
+  options?: TlsHandshakeOptions
+): Promise<TlsHandshakeResult> {
   return new Promise((resolve, reject) => {
     const startedAt = performance.now();
     let settled = false;
+    const port = options?.port ?? 443;
+    const ecdhCurve = options?.ecdhCurve ?? TLS_GROUPS;
+    const timeoutMs = options?.timeoutMs ?? TLS_TIMEOUT_MS;
 
     const socket = tls.connect({
       host: safeIp,
-      port: 443,
+      port,
       servername: domain,
-      ecdhCurve: TLS_GROUPS,
+      ecdhCurve,
       ALPNProtocols: ['h2', 'http/1.1'],
       rejectUnauthorized: false,
     });
 
     const cleanup = () => {
+      socket.setTimeout(0);
       socket.removeAllListeners();
+      socket.on('error', () => {});
       if (!socket.destroyed) {
         socket.destroy();
       }
@@ -397,7 +443,7 @@ function performTlsHandshake(
       reject(err);
     };
 
-    socket.setTimeout(TLS_TIMEOUT_MS);
+    socket.setTimeout(timeoutMs);
 
     socket.once('timeout', () => {
       finishError(new Error('TLS_TIMEOUT'));
@@ -405,6 +451,10 @@ function performTlsHandshake(
 
     socket.once('error', (err) => {
       finishError(err);
+    });
+
+    socket.once('close', () => {
+      finishError(new Error('TLS socket closed before handshake completed'));
     });
 
     socket.once('secureConnect', () => {
@@ -457,18 +507,130 @@ function performTlsHandshake(
   });
 }
 
-async function executeLiveProbe(domain: string, displayDomain: string): Promise<ProbeResponse> {
-  // Step 1: DNS resolution BEFORE connecting (strict SSRF protection)
+function shouldAttemptClassicalFallback(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+
+  if (
+    code === 'ECONNREFUSED' ||
+    code === 'EHOSTUNREACH' ||
+    code === 'ENETUNREACH' ||
+    code === 'EACCES'
+  ) {
+    return false;
+  }
+
+  return (
+    msg === 'TLS_TIMEOUT' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNRESET' ||
+    code === 'EPIPE' ||
+    (typeof code === 'string' && (code.startsWith('ERR_SSL_') || code.startsWith('ERR_TLS_'))) ||
+    /handshake|alert|socket disconnected|tls|closed before handshake/i.test(msg)
+  );
+}
+
+async function resolveDomainAddresses(
+  domain: string,
+  timeoutMs: number
+): Promise<Array<{ address: string; family: number }>> {
+  const resolver = new dns.Resolver();
+  if (resolver.getServers().length === 0) {
+    return withTimeout(dns.lookup(domain, { all: true, verbatim: false }), timeoutMs, 'DNS');
+  }
+
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const queryPromise = Promise.allSettled([
+    resolver.resolve4(domain),
+    resolver.resolve6(domain),
+  ]);
+
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        resolver.cancel();
+      } catch {
+        // Ignore cancellation errors if already settled
+      }
+      reject(new Error('DNS_TIMEOUT'));
+    }, timeoutMs);
+  });
+
+  // Prevent unhandled rejection if timeout settles first
+  queryPromise.catch(() => {});
+
+  let settled: [PromiseSettledResult<string[]>, PromiseSettledResult<string[]>];
+  try {
+    settled = await Promise.race([queryPromise, timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+
+  if (timedOut) {
+    throw new Error('DNS_TIMEOUT');
+  }
+
+  const [v4Res, v6Res] = settled;
+  const records: Array<{ address: string; family: number }> = [];
+
+  if (v4Res.status === 'fulfilled') {
+    for (const address of v4Res.value) {
+      records.push({ address, family: 4 });
+    }
+  }
+  if (v6Res.status === 'fulfilled') {
+    for (const address of v6Res.value) {
+      records.push({ address, family: 6 });
+    }
+  }
+
+  if (records.length > 0) {
+    return records;
+  }
+
+  const firstErr =
+    v4Res.status === 'rejected'
+      ? v4Res.reason
+      : v6Res.status === 'rejected'
+        ? v6Res.reason
+        : new Error('ENODATA');
+  throw firstErr instanceof Error ? firstErr : new Error(String(firstErr));
+}
+
+export interface ProbeOptions {
+  forceRefresh?: boolean;
+  dnsTimeoutMs?: number;
+  tlsTimeoutMs?: number;
+  maxBudgetMs?: number;
+}
+
+function resolvePositiveMs(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : fallback;
+}
+
+async function executeLiveProbe(
+  domain: string,
+  displayDomain: string,
+  options?: ProbeOptions
+): Promise<ProbeResponse> {
+  const probeStartedAt = Date.now();
+  const dnsTimeoutMs = resolvePositiveMs(options?.dnsTimeoutMs, DNS_TIMEOUT_MS);
+  const tlsTimeoutMs = resolvePositiveMs(options?.tlsTimeoutMs, TLS_TIMEOUT_MS);
+  const maxBudgetMs = resolvePositiveMs(options?.maxBudgetMs, MAX_LIVE_PROBE_BUDGET_MS);
+
+  // Step 1: DNS resolution BEFORE connecting (cancellable c-ares resolver + strict SSRF protection)
   let addresses: Array<{ address: string; family: number }>;
   try {
-    addresses = await withTimeout(
-      dns.lookup(domain, { all: true, verbatim: false }),
-      DNS_TIMEOUT_MS,
-      'DNS'
-    );
+    addresses = await resolveDomainAddresses(domain, dnsTimeoutMs);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (msg === 'DNS_TIMEOUT') {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (msg === 'DNS_TIMEOUT' || code === 'ETIMEOUT') {
       return {
         ok: false,
         code: 'TIMEOUT',
@@ -485,62 +647,82 @@ async function executeLiveProbe(domain: string, displayDomain: string): Promise<
   }
 
   // Step 2: Validate EVERY resolved IP to prevent private network / cloud metadata / rebinding SSRF
-  const safeTarget = selectSafeIp(addresses);
-  if (!safeTarget.ok) {
+  const safeTargets = selectSafeIps(addresses);
+  if (!safeTargets.ok) {
     return {
       ok: false,
       code: 'SSRF_BLOCKED',
       domain,
-      error: safeTarget.error,
+      error: safeTargets.error,
     };
   }
 
-  // Step 3: Live TLS handshake directly against validated IP with SNI = domain
-  try {
-    const tlsInfo = await performTlsHandshake(safeTarget.ip, domain);
-    const observedAt = Date.now();
-    const verdict = evaluateVerdict({
-      domain: displayDomain,
-      protocol: tlsInfo.protocol,
-      keyExchange: tlsInfo.keyExchange,
-      cipher: tlsInfo.cipher,
-      alpn: tlsInfo.alpn,
-      authorized: tlsInfo.authorized,
-      authorizationError: tlsInfo.authorizationError,
-      chain: tlsInfo.chain,
-    }, observedAt);
+  // Step 3: Live TLS handshake directly against up to 2 validated IPs with SNI = domain,
+  // automatically falling back to classical-only ClientHello if target is PQC-intolerant.
+  const candidates = safeTargets.targets.slice(0, MAX_PROBE_TARGETS);
+  const deadline = probeStartedAt + maxBudgetMs;
+  let tlsInfo: TlsHandshakeResult | null = null;
+  let resolvedIp = candidates[0].ip;
+  let pqcIntolerant = false;
+  let lastError: unknown = null;
 
-    const result: ProbeResult = {
-      ok: true,
-      domain,
-      displayDomain,
-      resolvedIp: safeTarget.ip,
-      protocol: tlsInfo.protocol,
-      keyExchange: tlsInfo.keyExchange,
-      cipher: tlsInfo.cipher,
-      alpn: tlsInfo.alpn,
-      authorized: tlsInfo.authorized,
-      authorizationError: tlsInfo.authorizationError,
-      latencyMs: tlsInfo.latencyMs,
-      chain: tlsInfo.chain,
-      inferredEdge: inferEdgeVendor(tlsInfo.chain, domain),
-      verdict,
-      checkedAt: new Date(observedAt).toISOString(),
-      cached: false,
-    };
+  for (let i = 0; i < candidates.length; i += 1) {
+    const target = candidates[i];
+    const remainingBeforePrimary = deadline - Date.now();
+    if (remainingBeforePrimary <= 0) {
+      lastError = lastError ?? new Error('TLS_TIMEOUT');
+      break;
+    }
+    if (i > 0 && remainingBeforePrimary < 500) {
+      break;
+    }
 
-    setCachedResult(domain, result);
-    return result;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    const primaryTimeout =
+      i === 0
+        ? Math.min(tlsTimeoutMs, remainingBeforePrimary)
+        : Math.min(SECONDARY_IP_TIMEOUT_MS, tlsTimeoutMs, remainingBeforePrimary);
+
+    try {
+      tlsInfo = await performTlsHandshake(target.ip, domain, {
+        ecdhCurve: TLS_GROUPS,
+        timeoutMs: primaryTimeout,
+      });
+      resolvedIp = target.ip;
+      pqcIntolerant = false;
+      break;
+    } catch (primaryErr) {
+      lastError = primaryErr;
+
+      if (shouldAttemptClassicalFallback(primaryErr)) {
+        const remainingForFallback = deadline - Date.now();
+        if (remainingForFallback >= 500) {
+          try {
+            tlsInfo = await performTlsHandshake(target.ip, domain, {
+              ecdhCurve: CLASSICAL_TLS_GROUPS,
+              timeoutMs: Math.min(CLASSICAL_FALLBACK_TIMEOUT_MS, tlsTimeoutMs, remainingForFallback),
+            });
+            resolvedIp = target.ip;
+            pqcIntolerant = true;
+            break;
+          } catch {
+            // Fall through to try next validated IP if available
+          }
+        }
+      }
+    }
+  }
+
+  if (!tlsInfo) {
+    const msg = lastError instanceof Error ? lastError.message : String(lastError);
+    const code = (lastError as NodeJS.ErrnoException | undefined)?.code;
 
     if (msg === 'TLS_TIMEOUT' || code === 'ETIMEDOUT') {
+      const timeoutSec = Math.max(1, Math.round(tlsTimeoutMs / 1000));
       return {
         ok: false,
         code: 'TIMEOUT',
         domain,
-        error: `连接 ${displayDomain}:443 超时（5 秒内未完成 TLS 握手，目标可能未开放 HTTPS 或防火墙拦截）`,
+        error: `连接 ${displayDomain}:443 超时（${timeoutSec} 秒内未完成 TLS 握手，目标可能未开放 HTTPS 或防火墙拦截）`,
       };
     }
 
@@ -569,11 +751,47 @@ async function executeLiveProbe(domain: string, displayDomain: string): Promise<
       error: `TLS 握手失败：${msg}`,
     };
   }
+
+  const observedAt = Date.now();
+  const verdict = evaluateVerdict({
+    domain: displayDomain,
+    protocol: tlsInfo.protocol,
+    keyExchange: tlsInfo.keyExchange,
+    cipher: tlsInfo.cipher,
+    alpn: tlsInfo.alpn,
+    authorized: tlsInfo.authorized,
+    authorizationError: tlsInfo.authorizationError,
+    chain: tlsInfo.chain,
+    ...(pqcIntolerant ? { pqcIntolerant: true } : {}),
+  }, observedAt);
+
+  const result: ProbeResult = {
+    ok: true,
+    domain,
+    displayDomain,
+    resolvedIp,
+    protocol: tlsInfo.protocol,
+    keyExchange: tlsInfo.keyExchange,
+    cipher: tlsInfo.cipher,
+    alpn: tlsInfo.alpn,
+    authorized: tlsInfo.authorized,
+    authorizationError: tlsInfo.authorizationError,
+    latencyMs: tlsInfo.latencyMs,
+    chain: tlsInfo.chain,
+    inferredEdge: inferEdgeVendor(tlsInfo.chain, domain),
+    verdict,
+    checkedAt: new Date(observedAt).toISOString(),
+    cached: false,
+    ...(pqcIntolerant ? { pqcIntolerant: true } : {}),
+  };
+
+  setCachedResult(domain, result);
+  return result;
 }
 
 export async function probeDomain(
   rawDomain: string,
-  options?: { forceRefresh?: boolean }
+  options?: ProbeOptions
 ): Promise<ProbeResponse> {
   if (typeof rawDomain !== 'string' || rawDomain.length > MAX_RAW_DOMAIN_LENGTH) {
     return {
@@ -617,7 +835,7 @@ export async function probeDomain(
   }
 
   activeLiveProbes += 1;
-  const flight = executeLiveProbe(domain, displayDomain).finally(() => {
+  const flight = executeLiveProbe(domain, displayDomain, options).finally(() => {
     activeLiveProbes = Math.max(0, activeLiveProbes - 1);
     if (inFlightProbes.get(domain) === flight) {
       inFlightProbes.delete(domain);

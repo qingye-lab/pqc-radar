@@ -1,15 +1,39 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { rankingDayEnd, rankingDayStart, type RankedProbe } from '../shared/leaderboard';
-import { scoringVersionAt } from '../shared/scoringPolicy';
-import { RANK_CAPACITY, RANK_LIMIT, type RankingStore } from './ranking';
-import { orderRankedSites } from './rankingOrder';
+import { rankingDayEnd, rankingDayStart, type RankedProbe } from '../shared/leaderboard.js';
+import { scoringVersionAt } from '../shared/scoringPolicy.js';
+import { RANK_CAPACITY, RANK_LIMIT, type RankingStore } from './ranking.js';
+import { applyDomainDiversityCap, orderRankedSites } from './rankingOrder.js';
+
+function decodeSqlRows(rows: ReadonlyArray<{ payload?: unknown }>): RankedProbe[] {
+  const decoded: RankedProbe[] = [];
+  for (const row of rows) {
+    if (typeof row.payload !== 'string') continue;
+    try {
+      const parsed = JSON.parse(row.payload) as RankedProbe;
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        typeof parsed.domain === 'string' &&
+        parsed.verdict &&
+        typeof parsed.verdict === 'object' &&
+        typeof parsed.verdict.score === 'number'
+      ) {
+        decoded.push(parsed);
+      }
+    } catch {
+      // Skip corrupted payloads so a single bad row never breaks leaderboard reads.
+    }
+  }
+  return decoded;
+}
 
 export function createLocalRanking(path: string): RankingStore & { close(): void } {
   mkdirSync(dirname(path), { recursive: true });
   const db = new DatabaseSync(path);
   db.exec(`
+    PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 1000;
     CREATE TABLE IF NOT EXISTS scored_leaderboard (
       scoring_version TEXT NOT NULL,
@@ -19,6 +43,8 @@ export function createLocalRanking(path: string): RankingStore & { close(): void
       payload TEXT NOT NULL,
       PRIMARY KEY (scoring_version, domain)
     );
+    CREATE INDEX IF NOT EXISTS idx_scored_leaderboard_version_time
+      ON scored_leaderboard (scoring_version, measured_at);
   `);
 
   const save = db.prepare(`
@@ -72,16 +98,17 @@ export function createLocalRanking(path: string): RankingStore & { close(): void
       const now = Date.now();
       const cutoff = rankingDayStart(now);
       purgeExpired(cutoff);
-      const rows = list.all(scoringVersionAt(now), cutoff, rankingDayEnd(now))
-        .map(({ payload }) => JSON.parse(String(payload)) as RankedProbe);
-      return orderRankedSites(rows, priorityDomains).slice(0, RANK_LIMIT);
+      const rows = decodeSqlRows(list.all(scoringVersionAt(now), cutoff, rankingDayEnd(now)));
+      return applyDomainDiversityCap(orderRankedSites(rows, priorityDomains), priorityDomains, RANK_LIMIT);
     },
     async findByDomains(domains) {
+      if (!domains.length) return [];
       const now = Date.now();
       const cutoff = rankingDayStart(now);
       purgeExpired(cutoff);
-      return findByDomains.all(scoringVersionAt(now), cutoff, rankingDayEnd(now), JSON.stringify(domains))
-        .map(({ payload }) => JSON.parse(String(payload)) as RankedProbe);
+      return decodeSqlRows(
+        findByDomains.all(scoringVersionAt(now), cutoff, rankingDayEnd(now), JSON.stringify(domains))
+      );
     },
     close() {
       db.close();

@@ -10,10 +10,12 @@ export type LeaderboardFilter = 'all' | 'pqc' | 'classical';
 
 interface LeaderboardPanelProps {
   data: LeaderboardResponse | null;
-  sessionResults: readonly RankedProbe[];
+  sessionResults: readonly (RankedProbe & { ranked?: boolean })[];
   rankingDay: number;
   filter: LeaderboardFilter;
   onFilterChange: (filter: LeaderboardFilter) => void;
+  onProbeDomain?: (domain: string) => void;
+  probing?: boolean;
 }
 
 interface DisplayRow {
@@ -41,18 +43,22 @@ export function LeaderboardPanel({
   rankingDay,
   filter,
   onFilterChange,
+  onProbeDomain,
+  probing = false,
 }: LeaderboardPanelProps) {
   const [section, setSection] = useState<'popular' | 'scores'>('popular');
   const [page, setPage] = useState(0);
   const [expandedDomain, setExpandedDomain] = useState<string | null>(null);
-  const version = scoringVersionAt(Date.now());
+  const version = scoringVersionAt(rankingDay);
   const isCurrent = (result: RankedProbe) =>
     result.verdict.scoringVersion === version && isRankingDay(result.checkedAt, rankingDay);
   const measured = new Map<string, RankedProbe>();
   for (const result of [...(data?.popularResults ?? []), ...sessionResults]) {
     if (!isCurrent(result)) continue;
     const previous = measured.get(result.domain);
-    if (!previous || previous.checkedAt <= result.checkedAt) measured.set(result.domain, result);
+    if (!previous || Date.parse(previous.checkedAt) <= Date.parse(result.checkedAt)) {
+      measured.set(result.domain, result);
+    }
   }
 
   const popular = data?.popular;
@@ -61,11 +67,29 @@ export function LeaderboardPanel({
     : PRESET_DOMAINS.map(({ domain, label }, index) => ({ domain, label, rank: index + 1 }));
   const popularRows: DisplayRow[] = popularDomains.map((site) => ({ ...site, result: measured.get(site.domain) }));
   const publicRanking = data?.ranking.status === 'ready';
-  const rankRows = publicRanking
-    ? data.ranking.rows.filter(isCurrent)
-    : [...sessionResults.filter(isCurrent)].sort(
+  let rankRows: RankedProbe[];
+  if (publicRanking) {
+    const baseRows = data.ranking.rows.filter(isCurrent);
+    const merged = new Map<string, RankedProbe>(baseRows.map((row) => [row.domain, row]));
+    let changed = false;
+    for (const result of sessionResults) {
+      if (!isCurrent(result) || result.ranked !== true) continue;
+      const existing = merged.get(result.domain);
+      if (!existing || Date.parse(existing.checkedAt) < Date.parse(result.checkedAt)) {
+        merged.set(result.domain, result);
+        changed = true;
+      }
+    }
+    rankRows = changed
+      ? [...merged.values()]
+          .sort((a, b) => b.verdict.score - a.verdict.score || (a.domain === b.domain ? 0 : a.domain < b.domain ? 1 : -1))
+          .slice(0, 100)
+      : baseRows;
+  } else {
+    rankRows = [...sessionResults.filter(isCurrent)].sort(
       (a, b) => b.verdict.score - a.verdict.score || (a.domain === b.domain ? 0 : a.domain < b.domain ? 1 : -1)
     );
+  }
   const scoreRows: DisplayRow[] = rankRows.map((result, index) => ({
     domain: result.domain, label: result.displayDomain, rank: index + 1, result,
   }));
@@ -79,21 +103,29 @@ export function LeaderboardPanel({
   return (
     <section id="leaderboard" className="leaderboard" aria-labelledby="leaderboard-title">
       <header className="leaderboard-heading">
-        <div>
-          <h2 id="leaderboard-title" className="section-title">站点实测榜</h2>
-          <p>
-            {section === 'popular' ? (
-              popular ? (
-                <><a href={popular.sourceUrl} target="_blank" rel="noopener noreferrer" onClick={() => track('outbound_click', { target: 'tranco', placement: 'leaderboard' })}>Tranco 热门域名 <ArrowUpRight size={12} aria-hidden="true" /></a> · {popular.publishedOn} · {popularRows.length} 个</>
-              ) : data ? '热门榜单暂不可用，显示常用站点。' : '正在获取热门域名…'
-            ) : (
-              publicRanking
-                ? '按当日实测分数排序。'
-                : '显示本次会话的当日检测结果。'
-            )}
-          </p>
-        </div>
-        <p>{new Date(rankingDay).toISOString().slice(0, 10)} UTC · 只展示当日结果</p>
+        <h2 id="leaderboard-title" className="section-title">站点实测榜</h2>
+        <p>
+          {section === 'popular' && (
+            popular ? (
+              <>
+                <a
+                  href={popular.sourceUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={() => track('outbound_click', { target: 'tranco', placement: 'leaderboard' })}
+                >
+                  Tranco <ArrowUpRight size={12} aria-hidden="true" />
+                </a>
+                {' · '}
+                {popular.publishedOn}
+                {' · '}
+              </>
+            ) : data ? (
+              '常用站点 · '
+            ) : null
+          )}
+          {new Date(rankingDay).toISOString().slice(0, 10)} UTC
+        </p>
       </header>
 
       <div className="leaderboard-toolbar">
@@ -179,7 +211,7 @@ export function LeaderboardPanel({
                       ) : '—'}
                     </td>
                     <td className="leaderboard-operation">
-                      {result && (
+                      {result ? (
                         <button
                           type="button"
                           aria-label={`${expanded ? '收起' : '查看'} ${domain} 的已有结果`}
@@ -189,7 +221,17 @@ export function LeaderboardPanel({
                         >
                           {expanded ? '收起' : '查看'} <ChevronDown size={13} aria-hidden="true" />
                         </button>
-                      )}
+                      ) : onProbeDomain ? (
+                        <button
+                          type="button"
+                          className="leaderboard-probe-btn"
+                          disabled={probing}
+                          aria-label={`实测 ${domain}`}
+                          onClick={() => onProbeDomain(domain)}
+                        >
+                          检测
+                        </button>
+                      ) : null}
                     </td>
                   </tr>
                   {result && (
@@ -215,11 +257,27 @@ export function LeaderboardPanel({
 
       {numberOfPages > 1 && (
         <nav className="leaderboard-pagination" aria-label="榜单分页">
-          <button type="button" className="report-text-button" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>
+          <button
+            type="button"
+            className="report-text-button"
+            disabled={currentPage === 0}
+            onClick={() => {
+              setPage(currentPage - 1);
+              setExpandedDomain(null);
+            }}
+          >
             <ArrowLeft size={15} aria-hidden="true" /> 上一页
           </button>
           <span aria-live="polite">{currentPage + 1} / {numberOfPages}</span>
-          <button type="button" className="report-text-button" disabled={currentPage + 1 === numberOfPages} onClick={() => setPage(currentPage + 1)}>
+          <button
+            type="button"
+            className="report-text-button"
+            disabled={currentPage + 1 === numberOfPages}
+            onClick={() => {
+              setPage(currentPage + 1);
+              setExpandedDomain(null);
+            }}
+          >
             下一页 <ArrowRight size={15} aria-hidden="true" />
           </button>
         </nav>

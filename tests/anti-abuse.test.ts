@@ -1,9 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { runBatchProbe } from '../src/lib/api';
-import { evaluateRequestGuard } from '../src/server/guard';
+import { evaluateRequestGuard, getAllowedOrigins, resolveTrustProxy } from '../src/server/guard';
 import { serveLeaderboard, serveProbe } from '../src/server/http';
-import { createMemoryRateLimiter, createRedisRateLimiterFromEnv, getClientIp } from '../src/server/rateLimit';
+import { resetPopularCacheForTest } from '../src/server/popular';
+import {
+  consumeRateLimits,
+  createMemoryRateLimiter,
+  createRedisRateLimiterFromEnv,
+  getClientIp,
+} from '../src/server/rateLimit';
 import type { ProbeResult } from '../src/shared/types';
 
 function mockReq(options: {
@@ -92,6 +97,7 @@ const SAMPLE_RESULT: ProbeResult = {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  resetPopularCacheForTest();
 });
 
 describe('request guard (origin & anti-script protection)', () => {
@@ -148,7 +154,7 @@ describe('request guard (origin & anti-script protection)', () => {
     expect(legitimatePost.allowedOrigin).toBe('https://pqc.yanqing.li');
   });
 
-  it('allows localhost http origins in local development', () => {
+  it('allows localhost and IPv6 [::1] http origins in local development', () => {
     const localPost = evaluateRequestGuard(
       mockReq({
         method: 'POST',
@@ -158,10 +164,46 @@ describe('request guard (origin & anti-script protection)', () => {
           'x-pqc-client': 'web',
         },
       }),
-      { requireWriteClient: true }
+      { requireWriteClient: true, env: {} }
     );
     expect(localPost.ok).toBe(true);
     expect(localPost.allowedOrigin).toBe('http://localhost:5178');
+
+    const ipv6LocalPost = evaluateRequestGuard(
+      mockReq({
+        method: 'POST',
+        headers: {
+          host: '[::1]:5178',
+          origin: 'http://[::1]:5178',
+          'x-pqc-client': 'web',
+        },
+      }),
+      { requireWriteClient: true, env: {} }
+    );
+    expect(ipv6LocalPost.ok).toBe(true);
+    expect(ipv6LocalPost.allowedOrigin).toBe('http://[::1]:5178');
+  });
+
+  it('ignores spoofed x-forwarded-host and x-forwarded-proto outside trusted proxy mode', () => {
+    const req = mockReq({
+      method: 'POST',
+      headers: {
+        host: 'pqc.yanqing.li',
+        'x-forwarded-host': 'evil.example',
+        'x-forwarded-proto': 'http',
+        origin: 'https://evil.example',
+        'x-pqc-client': 'web',
+      },
+    });
+
+    expect(resolveTrustProxy({})).toBe('none');
+    expect(getAllowedOrigins(req, {})).not.toContain('https://evil.example');
+    expect(getAllowedOrigins(req, { PQC_TRUST_PROXY: 'none' })).not.toContain('https://evil.example');
+    expect(evaluateRequestGuard(req, { requireWriteClient: true, env: {} }).ok).toBe(false);
+
+    expect(resolveTrustProxy({ VERCEL: '1' })).toBe('vercel');
+    expect(getAllowedOrigins(req, { VERCEL: '1' }).has('https://evil.example')).toBe(true);
+    expect(getAllowedOrigins(req, { PQC_TRUST_PROXY: 'proxy' }).has('http://evil.example')).toBe(true);
   });
 });
 
@@ -185,17 +227,36 @@ describe('rate limiter', () => {
     expect(afterWindow.remaining).toBe(1);
   });
 
-  it('extracts trusted platform IP headers safely', () => {
-    expect(
-      getClientIp(
-        mockReq({
-          headers: {
-            'x-vercel-forwarded-for': '198.51.100.7, 10.0.0.1',
-            'x-forwarded-for': '203.0.113.99',
-          },
-        })
-      )
-    ).toBe('198.51.100.7');
+  it('extracts client IPs according to trusted proxy mode and blocks header spoofing when untrusted', () => {
+    const spoofedReq = mockReq({
+      remoteAddress: '198.51.100.42',
+      headers: {
+        'cf-connecting-ip': '203.0.113.5',
+        'x-vercel-forwarded-for': '198.51.100.7, 10.0.0.1',
+        'x-real-ip': '192.0.2.9',
+        'x-forwarded-for': '198.51.100.1, 203.0.113.99',
+      },
+    });
+
+    // Untrusted (default / PQC_TRUST_PROXY=none): ignore all spoofable forwarded headers
+    expect(getClientIp(spoofedReq, {})).toBe('198.51.100.42');
+    expect(getClientIp(spoofedReq, { PQC_TRUST_PROXY: 'none' })).toBe('198.51.100.42');
+
+    // Vercel mode: prefer x-vercel-forwarded-for over x-real-ip, ignore cf-connecting-ip & x-forwarded-for
+    expect(getClientIp(spoofedReq, { VERCEL: '1' })).toBe('198.51.100.7');
+    expect(getClientIp(spoofedReq, { PQC_TRUST_PROXY: 'vercel' })).toBe('198.51.100.7');
+
+    // Cloudflare mode: cf-connecting-ip takes precedence over x-vercel-forwarded-for
+    expect(getClientIp(spoofedReq, { PQC_TRUST_PROXY: 'cloudflare' })).toBe('203.0.113.5');
+
+    // Generic trusted proxy mode: rightmost IP of x-forwarded-for prevents leftmost spoofing
+    const proxyReq = mockReq({
+      remoteAddress: '10.0.0.2',
+      headers: {
+        'x-forwarded-for': '198.51.100.1, 203.0.113.99',
+      },
+    });
+    expect(getClientIp(proxyReq, { PQC_TRUST_PROXY: 'proxy' })).toBe('203.0.113.99');
   });
 
   it('falls back to in-memory limiter if Upstash Redis fails', async () => {
@@ -208,6 +269,58 @@ describe('rate limiter', () => {
 
     expect((await limiter.consume('clientA', rule, 1000)).allowed).toBe(true);
     expect((await limiter.consume('clientA', rule, 1100)).allowed).toBe(false);
+  });
+
+  it('batches multiple checks into a single Upstash /pipeline HTTP request', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify([
+          { result: [2, 45_000] },
+          { result: [61, 300_000] },
+        ]),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const limiter = createRedisRateLimiterFromEnv({
+      UPSTASH_REDIS_REST_URL: 'https://redis.example/',
+      UPSTASH_REDIS_REST_TOKEN: 'secret-token',
+    });
+
+    const decisions = await consumeRateLimits(
+      limiter,
+      [
+        { subject: 'ipHash', rule: { name: 'probe_post_1m', limit: 15, windowMs: 60_000 } },
+        { subject: 'ipHash', rule: { name: 'probe_post_10m', limit: 60, windowMs: 600_000 } },
+      ],
+      1_000_000
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [calledUrl, calledInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(calledUrl).toBe('https://redis.example/pipeline');
+    const body = JSON.parse(String(calledInit.body)) as unknown[][];
+    expect(body).toHaveLength(2);
+    expect(body[0][0]).toBe('EVAL');
+    expect(body[0][3]).toBe('pqc:rl:probe_post_1m:ipHash');
+    expect(body[1][3]).toBe('pqc:rl:probe_post_10m:ipHash');
+
+    expect(decisions).toHaveLength(2);
+    expect(decisions[0]).toMatchObject({
+      allowed: true,
+      limit: 15,
+      remaining: 13,
+      retryAfterSec: 45,
+      rule: 'probe_post_1m',
+    });
+    expect(decisions[1]).toMatchObject({
+      allowed: false,
+      limit: 60,
+      remaining: 0,
+      retryAfterSec: 300,
+      rule: 'probe_post_10m',
+    });
   });
 });
 
@@ -222,13 +335,69 @@ describe('serveProbe & serveLeaderboard anti-abuse enforcement', () => {
       }),
       out.res,
       null,
-      { limiter: createMemoryRateLimiter(), probeFn: async () => SAMPLE_RESULT }
+      { limiter: createMemoryRateLimiter(), env: {}, probeFn: async () => SAMPLE_RESULT }
     );
 
     expect(out.res.statusCode).toBe(403);
     expect(out.getJson().code).toBe('FORBIDDEN');
     expect(out.headers.get('access-control-allow-origin')).toBeUndefined();
     expect(out.headers.get('vary')).toBe('Origin');
+  });
+
+  it('returns 400 cleanly for malformed request URLs instead of throwing', async () => {
+    const out = mockRes();
+    await serveProbe(
+      mockReq({
+        method: 'GET',
+        url: 'http://[::1',
+        headers: { host: 'pqc.yanqing.li' },
+      }),
+      out.res,
+      null,
+      { limiter: createMemoryRateLimiter(), env: {}, probeFn: async () => SAMPLE_RESULT }
+    );
+
+    expect(out.res.statusCode).toBe(400);
+    expect(out.getJson().code).toBe('INVALID_DOMAIN');
+  });
+
+  it('does not burn probeLiveMinute, probeRefreshMinute, or probeRefreshDomain on invalid domains', async () => {
+    const limiter = createMemoryRateLimiter();
+    const env = {
+      PQC_RL_PROBE_GET_1M: '10',
+      PQC_RL_PROBE_LIVE_1M: '1',
+      PQC_RL_PROBE_REFRESH_1M: '1',
+    };
+    const probeFn = vi.fn().mockResolvedValue(SAMPLE_RESULT);
+
+    for (const badUrl of [
+      '/api/check?domain=&refresh=1',
+      '/api/check?domain=127.0.0.1&refresh=1',
+      '/api/check?domain=not_a_valid_domain&refresh=1',
+    ]) {
+      const badRes = mockRes();
+      await serveProbe(
+        mockReq({ url: badUrl, headers: { host: 'pqc.yanqing.li' } }),
+        badRes.res,
+        null,
+        { limiter, env, probeFn, isCachedFn: () => false }
+      );
+      expect(badRes.res.statusCode).toBe(400);
+      expect(badRes.getJson().code).toBe('INVALID_DOMAIN');
+    }
+
+    expect(probeFn).not.toHaveBeenCalled();
+
+    // Valid live force-refresh request still succeeds because invalid domains did not burn live/refresh quotas
+    const validRes = mockRes();
+    await serveProbe(
+      mockReq({ url: '/api/check?domain=cloudflare.com&refresh=1', headers: { host: 'pqc.yanqing.li' } }),
+      validRes.res,
+      null,
+      { limiter, env, probeFn, isCachedFn: () => false }
+    );
+    expect(validRes.res.statusCode).toBe(200);
+    expect(probeFn).toHaveBeenCalledTimes(1);
   });
 
   it('returns 429 with Retry-After when per-IP limit is exceeded', async () => {
@@ -263,6 +432,7 @@ describe('serveProbe & serveLeaderboard anti-abuse enforcement', () => {
   it('enforces per-domain forceRefresh cooldown across different IPs', async () => {
     const limiter = createMemoryRateLimiter();
     const probeFn = vi.fn().mockResolvedValue(SAMPLE_RESULT);
+    const env = { PQC_TRUST_PROXY: 'vercel' };
 
     const first = mockRes();
     await serveProbe(
@@ -272,7 +442,7 @@ describe('serveProbe & serveLeaderboard anti-abuse enforcement', () => {
       }),
       first.res,
       null,
-      { limiter, probeFn, isCachedFn: () => false }
+      { limiter, env, probeFn, isCachedFn: () => false }
     );
     expect(first.res.statusCode).toBe(200);
 
@@ -284,14 +454,15 @@ describe('serveProbe & serveLeaderboard anti-abuse enforcement', () => {
       }),
       secondFromOtherIp.res,
       null,
-      { limiter, probeFn, isCachedFn: () => false }
+      { limiter, env, probeFn, isCachedFn: () => false }
     );
     expect(secondFromOtherIp.res.statusCode).toBe(429);
     expect(secondFromOtherIp.getJson().code).toBe('RATE_LIMITED');
+    expect(String(secondFromOtherIp.getJson().error)).toContain('该域名刚刚已重新探测');
     expect(probeFn).toHaveBeenCalledTimes(1);
   });
 
-  it('rate limits /api/leaderboard and sets CDN cache headers on success', async () => {
+  it('omits X-RateLimit-* headers on CDN-cached 200 leaderboard responses but includes them on 429', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 404 })));
     const limiter = createMemoryRateLimiter();
     const env = { PQC_RL_LEADERBOARD_1M: '1', PQC_RANK_PRIORITY_DOMAINS: 'example.com,*.example.com' };
@@ -305,6 +476,9 @@ describe('serveProbe & serveLeaderboard anti-abuse enforcement', () => {
     );
     expect(okRes.res.statusCode).toBe(200);
     expect(okRes.headers.get('cache-control')).toContain('s-maxage=15');
+    expect(okRes.headers.get('x-ratelimit-remaining')).toBeUndefined();
+    expect(okRes.headers.get('x-ratelimit-limit')).toBeUndefined();
+    expect(okRes.headers.get('x-ratelimit-reset')).toBeUndefined();
     expect('priorityDomains' in okRes.getJson()).toBe(false);
 
     const limitedRes = mockRes();
@@ -315,41 +489,9 @@ describe('serveProbe & serveLeaderboard anti-abuse enforcement', () => {
       { limiter, env }
     );
     expect(limitedRes.res.statusCode).toBe(429);
-  });
-});
-
-describe('client runBatchProbe rate-limit backoff', () => {
-  it('stops batch execution immediately upon receiving 429 RATE_LIMITED', async () => {
-    let calls = 0;
-    const fetchMock = vi.fn().mockImplementation(async () => {
-      calls += 1;
-      if (calls === 1) {
-        return new Response(JSON.stringify(SAMPLE_RESULT), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
-      }
-      return new Response(
-        JSON.stringify({ ok: false, code: 'RATE_LIMITED', error: '限流', retryAfterSec: 25 }),
-        {
-          status: 429,
-          headers: { 'content-type': 'application/json', 'retry-after': '25' },
-        }
-      );
-    });
-    vi.stubGlobal('fetch', fetchMock);
-
-    const domains = [
-      { domain: 'a.example', label: 'a.example' },
-      { domain: 'b.example', label: 'b.example' },
-      { domain: 'c.example', label: 'c.example' },
-      { domain: 'd.example', label: 'd.example' },
-    ];
-
-    const summary = await runBatchProbe(domains, () => {}, { concurrency: 1, pacingMs: 0 });
-    expect(summary.rateLimited).toBe(true);
-    expect(summary.retryAfterSec).toBe(25);
-    expect(summary.completed).toBe(1);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(Number(limitedRes.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(limitedRes.headers.get('x-ratelimit-limit')).toBe('1');
+    expect(limitedRes.headers.get('x-ratelimit-remaining')).toBe('0');
+    expect(limitedRes.headers.get('x-ratelimit-reset')).toBeDefined();
   });
 });

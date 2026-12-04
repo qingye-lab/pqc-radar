@@ -82,7 +82,9 @@ describe('analytics privacy & gating', () => {
         outcome: 'ok',
         grade: 'S',
         is_pqc: true,
+        pqc_count: 1.6,
         total: 12.6,
+        completed: 5,
         domain: 'should-be-stripped.example',
         secret: 'nope',
       })
@@ -91,15 +93,27 @@ describe('analytics privacy & gating', () => {
       outcome: 'ok',
       grade: 'S',
       is_pqc: true,
-      total: 13,
+      pqc_count: 2,
     });
   });
 
-  it('resolves built-in pqc.yanqing.li defaults and custom overrides', () => {
+  it('resolves built-in pqc.yanqing.li defaults, opt-out disable, and self-hoster overrides', () => {
     expect(getAnalyticsConfig({})).toEqual({
       websiteId: '4f0f35e4-9916-460d-9544-8a70419b62d1',
       endpoint: 'https://analytics.xflux.cc/api/send',
       allowedDomains: ['pqc.yanqing.li'],
+    });
+
+    expect(getAnalyticsConfig({ VITE_UMAMI_WEBSITE_ID: '' })).toEqual({
+      websiteId: '',
+      endpoint: 'https://analytics.xflux.cc/api/send',
+      allowedDomains: [],
+    });
+
+    expect(getAnalyticsConfig({ VITE_UMAMI_WEBSITE_ID: 'custom-site-id' })).toEqual({
+      websiteId: 'custom-site-id',
+      endpoint: 'https://analytics.xflux.cc/api/send',
+      allowedDomains: [],
     });
 
     expect(
@@ -113,6 +127,24 @@ describe('analytics privacy & gating', () => {
       endpoint: '/_u/api/send',
       allowedDomains: ['pqc.yanqing.li', 'pqc.xflux.cc'],
     });
+  });
+
+  it('disables tracking for empty VITE_UMAMI_WEBSITE_ID and allows public domains for custom websiteId', () => {
+    const cleanBrowser = {
+      doNotTrack: null,
+      globalPrivacyControl: false,
+      webdriver: false,
+      onLine: true,
+      optedOut: false,
+    };
+
+    vi.stubEnv('VITE_UMAMI_WEBSITE_ID', '');
+    expect(isTrackingAllowed({ ...cleanBrowser, hostname: 'pqc.yanqing.li' })).toBe(false);
+
+    vi.stubEnv('VITE_UMAMI_WEBSITE_ID', 'custom-site-id');
+    expect(isTrackingAllowed({ ...cleanBrowser, hostname: 'selfhosted.example.com' })).toBe(true);
+    expect(isTrackingAllowed({ ...cleanBrowser, hostname: 'localhost' })).toBe(false);
+    expect(isTrackingAllowed({ ...cleanBrowser, hostname: '192.168.1.10' })).toBe(false);
   });
 });
 

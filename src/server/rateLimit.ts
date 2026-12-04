@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import net from 'node:net';
+import { resolveTrustProxy } from './guard.js';
 import { redisRestConfig } from './redisConfig.js';
 
 export interface RateLimitRule {
@@ -18,8 +19,17 @@ export interface RateLimitDecision {
   readonly rule: string;
 }
 
+export interface RateLimitCheck {
+  readonly subject: string;
+  readonly rule: RateLimitRule;
+}
+
 export interface RateLimiter {
   consume(subject: string, rule: RateLimitRule, now?: number): Promise<RateLimitDecision>;
+  consumeBatch?(
+    checks: ReadonlyArray<{ subject: string; rule: RateLimitRule }>,
+    now?: number
+  ): Promise<RateLimitDecision[]>;
 }
 
 function readPositiveInt(raw: string | undefined, fallback: number): number {
@@ -88,16 +98,49 @@ function firstValidIp(headerValue: string | string[] | undefined): string | null
   return null;
 }
 
-export function getClientIp(req: IncomingMessage): string {
+function lastValidIp(headerValue: string | string[] | undefined): string | null {
+  if (!headerValue) return null;
+  const raw = Array.isArray(headerValue) ? headerValue.join(',') : headerValue;
+  const parts = raw.split(',');
+  for (let i = parts.length - 1; i >= 0; i -= 1) {
+    const candidate = parts[i].trim().replace(/^\[|\]$/g, '');
+    if (candidate && net.isIP(candidate) !== 0) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+export function getClientIp(req: IncomingMessage, env: NodeJS.ProcessEnv = process.env): string {
   const headers = req.headers;
-  return (
-    firstValidIp(headers['x-vercel-forwarded-for']) ||
-    firstValidIp(headers['cf-connecting-ip']) ||
-    firstValidIp(headers['x-real-ip']) ||
-    firstValidIp(headers['x-forwarded-for']) ||
-    firstValidIp(req.socket?.remoteAddress) ||
-    'unknown'
-  );
+  const mode = resolveTrustProxy(env);
+  switch (mode) {
+    case 'cloudflare':
+      return (
+        firstValidIp(headers['cf-connecting-ip']) ||
+        firstValidIp(headers['x-vercel-forwarded-for']) ||
+        firstValidIp(headers['x-real-ip']) ||
+        firstValidIp(req.socket?.remoteAddress) ||
+        'unknown'
+      );
+    case 'vercel':
+      return (
+        firstValidIp(headers['x-vercel-forwarded-for']) ||
+        firstValidIp(headers['x-real-ip']) ||
+        firstValidIp(req.socket?.remoteAddress) ||
+        'unknown'
+      );
+    case 'proxy':
+      return (
+        firstValidIp(headers['x-real-ip']) ||
+        lastValidIp(headers['x-forwarded-for']) ||
+        firstValidIp(req.socket?.remoteAddress) ||
+        'unknown'
+      );
+    case 'none':
+    default:
+      return firstValidIp(req.socket?.remoteAddress) || 'unknown';
+  }
 }
 
 const PROCESS_SALT = crypto.randomBytes(16).toString('hex');
@@ -132,36 +175,43 @@ export function createMemoryRateLimiter(options?: { maxEntries?: number }): Rate
     }
   }
 
-  return {
-    async consume(subject, rule, now = Date.now()) {
-      const key = `${rule.name}:${subject}`;
-      const existing = buckets.get(key);
-      if (!existing || existing.resetAt <= now) {
-        if (buckets.size >= maxEntries) prune(now);
-        const resetAt = now + rule.windowMs;
-        buckets.set(key, { count: 1, resetAt });
-        return {
-          allowed: true,
-          limit: rule.limit,
-          remaining: Math.max(0, rule.limit - 1),
-          resetAt,
-          retryAfterSec: Math.max(1, Math.ceil(rule.windowMs / 1000)),
-          rule: rule.name,
-        };
-      }
-
-      existing.count += 1;
-      const allowed = existing.count <= rule.limit;
-      const remaining = Math.max(0, rule.limit - existing.count);
-      const retryAfterSec = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+  function consumeSync(subject: string, rule: RateLimitRule, now: number): RateLimitDecision {
+    const key = `${rule.name}:${subject}`;
+    const existing = buckets.get(key);
+    if (!existing || existing.resetAt <= now) {
+      if (buckets.size >= maxEntries) prune(now);
+      const resetAt = now + rule.windowMs;
+      buckets.set(key, { count: 1, resetAt });
       return {
-        allowed,
+        allowed: true,
         limit: rule.limit,
-        remaining,
-        resetAt: existing.resetAt,
-        retryAfterSec,
+        remaining: Math.max(0, rule.limit - 1),
+        resetAt,
+        retryAfterSec: Math.max(1, Math.ceil(rule.windowMs / 1000)),
         rule: rule.name,
       };
+    }
+
+    existing.count += 1;
+    const allowed = existing.count <= rule.limit;
+    const remaining = Math.max(0, rule.limit - existing.count);
+    const retryAfterSec = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+    return {
+      allowed,
+      limit: rule.limit,
+      remaining,
+      resetAt: existing.resetAt,
+      retryAfterSec,
+      rule: rule.name,
+    };
+  }
+
+  return {
+    async consume(subject, rule, now = Date.now()) {
+      return consumeSync(subject, rule, now);
+    },
+    async consumeBatch(checks, now = Date.now()) {
+      return checks.map(({ subject, rule }) => consumeSync(subject, rule, now));
     },
   };
 }
@@ -179,6 +229,51 @@ end
 return {current, ttl}
 `;
 
+interface RedisEvalResponse {
+  result?: [number | string, number | string];
+  error?: string;
+}
+
+function parseRedisDecision(
+  payload: RedisEvalResponse | undefined,
+  rule: RateLimitRule,
+  now: number
+): RateLimitDecision {
+  if (!payload || payload.error || !Array.isArray(payload.result) || payload.result.length < 2) {
+    throw new Error('Invalid Redis rate limit response');
+  }
+  const count = Number(payload.result[0]);
+  const ttlMs = Math.max(1000, Number(payload.result[1]) || rule.windowMs);
+  if (!Number.isFinite(count) || !Number.isFinite(ttlMs)) {
+    throw new Error('Invalid Redis rate limit counters');
+  }
+  const resetAt = now + ttlMs;
+  return {
+    allowed: count <= rule.limit,
+    limit: rule.limit,
+    remaining: Math.max(0, rule.limit - count),
+    resetAt,
+    retryAfterSec: Math.max(1, Math.ceil(ttlMs / 1000)),
+    rule: rule.name,
+  };
+}
+
+export async function consumeRateLimits(
+  limiter: RateLimiter,
+  checks: ReadonlyArray<{ subject: string; rule: RateLimitRule }>,
+  now?: number
+): Promise<RateLimitDecision[]> {
+  if (checks.length === 0) return [];
+  if (limiter.consumeBatch) {
+    return limiter.consumeBatch(checks, now);
+  }
+  const decisions: RateLimitDecision[] = [];
+  for (const { subject, rule } of checks) {
+    decisions.push(await limiter.consume(subject, rule, now));
+  }
+  return decisions;
+}
+
 export function createRedisRateLimiterFromEnv(
   env: NodeJS.ProcessEnv = process.env,
   fallback: RateLimiter = createMemoryRateLimiter()
@@ -186,39 +281,66 @@ export function createRedisRateLimiterFromEnv(
   const config = redisRestConfig(env);
   if (!config) return fallback;
   const { url, token } = config;
+  const pipelineUrl = `${url.replace(/\/+$/, '')}/pipeline`;
+
+  async function consumeSingle(
+    subject: string,
+    rule: RateLimitRule,
+    now = Date.now()
+  ): Promise<RateLimitDecision> {
+    const key = `pqc:rl:${rule.name}:${subject}`;
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(['EVAL', REDIS_FIXED_WINDOW_LUA, 1, key, rule.windowMs]),
+        signal: AbortSignal.timeout(800),
+      });
+      if (!res.ok) throw new Error(`Redis status ${res.status}`);
+      const payload = (await res.json()) as RedisEvalResponse;
+      return parseRedisDecision(payload, rule, now);
+    } catch {
+      // Fail open to bounded in-memory limiter if Upstash Redis is temporarily unreachable.
+      return fallback.consume(subject, rule, now);
+    }
+  }
 
   return {
-    async consume(subject, rule, now = Date.now()) {
-      const key = `pqc:rl:${rule.name}:${subject}`;
+    consume: consumeSingle,
+    async consumeBatch(checks, now = Date.now()) {
+      if (checks.length === 0) return [];
+      if (checks.length === 1) {
+        const [{ subject, rule }] = checks;
+        return [await consumeSingle(subject, rule, now)];
+      }
       try {
-        const res = await fetch(url, {
+        const commands = checks.map(({ subject, rule }) => [
+          'EVAL',
+          REDIS_FIXED_WINDOW_LUA,
+          1,
+          `pqc:rl:${rule.name}:${subject}`,
+          rule.windowMs,
+        ]);
+        const res = await fetch(pipelineUrl, {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify(['EVAL', REDIS_FIXED_WINDOW_LUA, 1, key, rule.windowMs]),
+          body: JSON.stringify(commands),
           signal: AbortSignal.timeout(800),
         });
-        if (!res.ok) throw new Error(`Redis status ${res.status}`);
-        const payload = (await res.json()) as { result?: [number | string, number | string]; error?: string };
-        if (payload.error || !Array.isArray(payload.result) || payload.result.length < 2) {
-          throw new Error('Invalid Redis rate limit response');
+        if (!res.ok) throw new Error(`Redis pipeline status ${res.status}`);
+        const payloads = (await res.json()) as RedisEvalResponse[];
+        if (!Array.isArray(payloads) || payloads.length !== checks.length) {
+          throw new Error('Invalid Redis pipeline response');
         }
-        const count = Number(payload.result[0]);
-        const ttlMs = Math.max(1000, Number(payload.result[1]) || rule.windowMs);
-        const resetAt = now + ttlMs;
-        return {
-          allowed: count <= rule.limit,
-          limit: rule.limit,
-          remaining: Math.max(0, rule.limit - count),
-          resetAt,
-          retryAfterSec: Math.max(1, Math.ceil(ttlMs / 1000)),
-          rule: rule.name,
-        };
+        return checks.map((check, index) => parseRedisDecision(payloads[index], check.rule, now));
       } catch {
-        // Fail open to bounded in-memory limiter if Upstash Redis is temporarily unreachable.
-        return fallback.consume(subject, rule, now);
+        return consumeRateLimits(fallback, checks, now);
       }
     },
   };

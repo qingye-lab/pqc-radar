@@ -1,9 +1,11 @@
 import { rankingDayEnd, rankingDayStart, type RankedProbe } from '../shared/leaderboard.js';
 import { scoringVersionAt } from '../shared/scoringPolicy.js';
 import type { ProbeResult } from '../shared/types.js';
+import { applyDomainDiversityCap, orderRankedSites } from './rankingOrder.js';
 import { redisRestConfig } from './redisConfig.js';
 
 export const RANK_LIMIT = 100;
+export const RANK_CANDIDATE_LIMIT = RANK_LIMIT * 3;
 export const RANK_CAPACITY = 2000;
 
 export interface RankingStore {
@@ -50,7 +52,7 @@ return 1
 `;
 
 const LIST = REMOVE + `
-local limit = tonumber(ARGV[2])
+local limit = math.min(300, tonumber(ARGV[2]) or 300)
 local domains = {}
 if #ARGV == 2 then
   domains = redis.call('ZREVRANGE', KEYS[1], 0, limit - 1)
@@ -100,12 +102,29 @@ return redis.call('HMGET', KEYS[3], unpack(ARGV, 2))
 `;
 
 function decodeRows(rows: Array<string | null>): RankedProbe[] {
-  return rows.flatMap((row) => row ? [JSON.parse(row) as RankedProbe] : []);
+  const decoded: RankedProbe[] = [];
+  for (const row of rows) {
+    if (!row) continue;
+    try {
+      const parsed = JSON.parse(row) as RankedProbe;
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        typeof parsed.domain === 'string' &&
+        parsed.verdict &&
+        typeof parsed.verdict === 'object' &&
+        typeof parsed.verdict.score === 'number'
+      ) {
+        decoded.push(parsed);
+      }
+    } catch {
+      // Skip corrupted rows instead of failing the entire leaderboard response.
+    }
+  }
+  return decoded;
 }
 
-export function createRedisRankingFromEnv(): RankingStore | null {
-  const config = redisRestConfig();
-  if (!config) return null;
+export function createRedisRanking(config: { url: string; token: string }): RankingStore {
   const { url, token } = config;
 
   async function evalScript<T>(version: string, script: string, ...args: Array<string | number>): Promise<T> {
@@ -132,9 +151,10 @@ export function createRedisRankingFromEnv(): RankingStore | null {
       );
     },
     async list(priorityDomains: readonly string[] = []) {
-      return decodeRows(await evalScript<Array<string | null>>(
-        scoringVersionAt(Date.now()), LIST, rankingDayStart(), RANK_LIMIT, ...priorityDomains,
+      const rows = decodeRows(await evalScript<Array<string | null>>(
+        scoringVersionAt(Date.now()), LIST, rankingDayStart(), RANK_CANDIDATE_LIMIT, ...priorityDomains,
       ));
+      return applyDomainDiversityCap(orderRankedSites(rows, priorityDomains), priorityDomains, RANK_LIMIT);
     },
     async findByDomains(domains) {
       if (!domains.length) return [];
@@ -143,4 +163,10 @@ export function createRedisRankingFromEnv(): RankingStore | null {
       ));
     },
   };
+}
+
+export function createRedisRankingFromEnv(env: NodeJS.ProcessEnv = process.env): RankingStore | null {
+  const config = redisRestConfig(env);
+  if (!config) return null;
+  return createRedisRanking(config);
 }

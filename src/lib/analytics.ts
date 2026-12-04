@@ -18,8 +18,6 @@ const ALLOWED_KEYS = new Set([
   'error_code',
   'pqc_count',
   'action',
-  'total',
-  'completed',
   'kind',
   'orientation',
   'content',
@@ -59,11 +57,6 @@ export interface EventMap {
     readonly outcome: 'ok' | 'error' | 'rate_limited';
     readonly pqc_count?: number;
     readonly error_code?: string;
-  };
-  readonly batch_probe: {
-    readonly action: 'start' | 'complete' | 'stop' | 'rate_limited';
-    readonly total: number;
-    readonly completed?: number;
   };
   readonly poster_action: {
     readonly action: 'open' | 'download' | 'copy_image' | 'share' | 'copy_link' | 'copy_caption';
@@ -128,12 +121,18 @@ function parseAllowedDomains(raw: string | undefined): string[] {
 export function getAnalyticsConfig(
   env: Record<string, string | undefined> = import.meta.env as Record<string, string | undefined>
 ): AnalyticsConfig {
-  const websiteId = (env.VITE_UMAMI_WEBSITE_ID ?? DEFAULT_UMAMI_WEBSITE_ID).trim();
+  const hasExplicitWebsiteId = env.VITE_UMAMI_WEBSITE_ID !== undefined;
+  const websiteId = (hasExplicitWebsiteId ? env.VITE_UMAMI_WEBSITE_ID! : DEFAULT_UMAMI_WEBSITE_ID).trim();
   const origin = (env.VITE_UMAMI_ORIGIN || DEFAULT_UMAMI_ORIGIN).trim().replace(/\/+$/, '');
   const explicitEndpoint = (env.VITE_UMAMI_ENDPOINT || '').trim();
   const endpoint = explicitEndpoint || `${origin}/api/send`;
   const parsedDomains = parseAllowedDomains(env.VITE_UMAMI_DOMAINS);
-  const allowedDomains = parsedDomains.length > 0 ? parsedDomains : [DEFAULT_PROD_HOST];
+  const allowedDomains =
+    parsedDomains.length > 0
+      ? parsedDomains
+      : hasExplicitWebsiteId && websiteId !== DEFAULT_UMAMI_WEBSITE_ID
+        ? []
+        : [DEFAULT_PROD_HOST];
   return { websiteId, endpoint, allowedDomains };
 }
 

@@ -10,7 +10,9 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "probe:verify": "tsx scripts/verify-probe.mjs"
+    "check:esm": "node -e \"import('node:fs').then(({ readdirSync, readFileSync }) => { const roots = ['api', 'src/server', 'src/shared']; const bad = []; const walk = (dir) => { for (const entry of readdirSync(dir, { withFileTypes: true })) { const full = dir + '/' + entry.name; if (entry.isDirectory()) { walk(full); continue; } if (!entry.name.endsWith('.ts')) continue; const txt = readFileSync(full, 'utf8'); for (const m of txt.matchAll(/from\\s+['\\\"]([.]{1,2}\\/[^'\\\"]+)['\\\"]/g)) if (!m[1].endsWith('.js')) bad.push(full + ': ' + m[1]); } }; for (const r of roots) walk(r); if (bad.length) { console.error('Missing .js extension in ESM imports:\\n' + bad.join('\\n')); process.exit(1); } console.log('All server/shared/api ESM relative imports use .js extensions.'); })\"",
+    "probe:verify": "tsx scripts/verify-probe.mjs",
+    "warm:popular": "tsx scripts/warm-popular.mjs"
   },
   "dependencies": {
     "lucide-react": "^0.511.0",

@@ -36,16 +36,25 @@ export function normalizeDomain(rawInput: string): NormalizeDomainResult {
     return { ok: false, error: '域名中不能包含空格' };
   }
 
-  // Ensure URL parser can handle bare hostnames, scheme-less URLs, or full URLs
-  const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
-    ? trimmed
-    : `https://${trimmed}`;
+  // Restrict URL schemes to bare hostnames or explicit http:// / https://
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\//.exec(trimmed);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase();
+    if (scheme !== 'http' && scheme !== 'https') {
+      return { ok: false, error: '仅支持域名或 http/https 网址' };
+    }
+  }
+  const withScheme = schemeMatch ? trimmed : `https://${trimmed}`;
 
   let parsed: URL;
   try {
     parsed = new URL(withScheme);
   } catch {
     return { ok: false, error: '域名格式无效，请检查拼写（例如 example.com）' };
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return { ok: false, error: '仅支持域名或 http/https 网址' };
   }
 
   if (parsed.username || parsed.password) {
@@ -101,7 +110,14 @@ export function normalizeDomain(rawInput: string): NormalizeDomainResult {
       .replace(/:\d+$/, '')
       .replace(/\.$/, '')
       .toLowerCase();
-    if (cleanedDisplay && !cleanedDisplay.includes('@') && cleanedDisplay !== hostname && hostname.includes('xn--')) {
+    const hasUnsafeDisplayChars = /[\p{Cf}\p{Cc}\p{Cs}\s]/u.test(cleanedDisplay);
+    if (
+      cleanedDisplay &&
+      !hasUnsafeDisplayChars &&
+      !cleanedDisplay.includes('@') &&
+      cleanedDisplay !== hostname &&
+      hostname.includes('xn--')
+    ) {
       displayDomain = cleanedDisplay;
     }
   } catch {
@@ -293,9 +309,12 @@ function checkIPv6(ip: string): { blocked: boolean; reason?: string } {
   ) {
     const embedded = groupsToIPv4(g[6], g[7]);
     const v4Check = checkIPv4(embedded);
-    if (v4Check.blocked) {
-      return { blocked: true, reason: `IPv4-translated IPv6 (${v4Check.reason})` };
-    }
+    return {
+      blocked: true,
+      reason: v4Check.blocked
+        ? `IPv4-translated IPv6 (${v4Check.reason})`
+        : 'IPv4-translated IPv6 (::ffff:0:0:0/96)',
+    };
   }
 
   // 64:ff9b::/96 and 64:ff9b:1::/48 NAT64
@@ -310,20 +329,6 @@ function checkIPv6(ip: string): { blocked: boolean; reason?: string } {
   // 100::/64 Discard-Only
   if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) {
     return { blocked: true, reason: 'IPv6 discard prefix (100::/64)' };
-  }
-
-  // 2001:db8::/32 Documentation
-  if (g[0] === 0x2001 && g[1] === 0x0db8) {
-    return { blocked: true, reason: 'IPv6 documentation range (2001:db8::/32)' };
-  }
-
-  // 2002::/16 6to4 (extract embedded IPv4 in g[1], g[2])
-  if (g[0] === 0x2002) {
-    const embedded = groupsToIPv4(g[1], g[2]);
-    const v4Check = checkIPv4(embedded);
-    if (v4Check.blocked) {
-      return { blocked: true, reason: `6to4 embedded IPv4 (${v4Check.reason})` };
-    }
   }
 
   // fc00::/7 Unique Local Address (ULA)
@@ -346,6 +351,35 @@ function checkIPv6(ip: string): { blocked: boolean; reason?: string } {
     return { blocked: true, reason: 'IPv6 multicast (ff00::/8)' };
   }
 
+  // Allowlist only Global Unicast 2000::/3 (blocks unassigned/reserved/SRv6 5f00::/16, etc.)
+  if ((g[0] & 0xe000) !== 0x2000) {
+    return { blocked: true, reason: 'IPv6 non-global unicast range' };
+  }
+
+  // 2001::/23 IETF Protocol Assignments (Teredo 2001:0000::/32, Benchmarking 2001:2::/48, ORCHID/ORCHIDv2)
+  if (g[0] === 0x2001 && (g[1] & 0xfe00) === 0) {
+    return { blocked: true, reason: 'IPv6 IETF protocol assignment / Teredo (2001::/23)' };
+  }
+
+  // 2001:db8::/32 Documentation
+  if (g[0] === 0x2001 && g[1] === 0x0db8) {
+    return { blocked: true, reason: 'IPv6 documentation range (2001:db8::/32)' };
+  }
+
+  // 3fff::/20 Documentation (RFC 9637)
+  if (g[0] === 0x3fff && (g[1] & 0xf000) === 0) {
+    return { blocked: true, reason: 'IPv6 documentation range (3fff::/20)' };
+  }
+
+  // 2002::/16 6to4 (extract embedded IPv4 in g[1], g[2])
+  if (g[0] === 0x2002) {
+    const embedded = groupsToIPv4(g[1], g[2]);
+    const v4Check = checkIPv4(embedded);
+    if (v4Check.blocked) {
+      return { blocked: true, reason: `6to4 embedded IPv4 (${v4Check.reason})` };
+    }
+  }
+
   return { blocked: false };
 }
 
@@ -365,15 +399,20 @@ export function isBlockedIp(ip: string): { blocked: boolean; reason?: string } {
 }
 
 /**
- * Validates all DNS-resolved records for a domain and selects a safe target IP.
+ * Validates all DNS-resolved records for a domain and returns deduplicated safe target IPs
+ * ordered IPv4 first, then IPv6.
  * Rejects the entire lookup if ANY returned IP points to a private/blocked range.
  */
-export function selectSafeIp(
+export function selectSafeIps(
   records: ReadonlyArray<{ address: string; family: number }>
-): { ok: true; ip: string; family: number } | { ok: false; error: string } {
+): { ok: true; targets: Array<{ ip: string; family: number }> } | { ok: false; error: string } {
   if (records.length === 0) {
     return { ok: false, error: 'DNS 未返回任何可用 IP 记录' };
   }
+
+  const ipv4Targets: Array<{ ip: string; family: number }> = [];
+  const ipv6Targets: Array<{ ip: string; family: number }> = [];
+  const seen = new Set<string>();
 
   for (const record of records) {
     const check = isBlockedIp(record.address);
@@ -383,12 +422,32 @@ export function selectSafeIp(
         error: `目标域名解析至受限内网或保留地址（${check.reason}），已触发 SSRF 防护拦截`,
       };
     }
+
+    const ip = record.address.trim();
+    const dedupeKey = ip.toLowerCase();
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    if (record.family === 4) {
+      ipv4Targets.push({ ip, family: 4 });
+    } else {
+      ipv6Targets.push({ ip, family: record.family });
+    }
   }
 
-  // Prefer IPv4 for broad serverless compatibility; fallback to validated IPv6
-  const ipv4 = records.find((r) => r.family === 4);
-  if (ipv4) {
-    return { ok: true, ip: ipv4.address, family: 4 };
+  return { ok: true, targets: [...ipv4Targets, ...ipv6Targets] };
+}
+
+/**
+ * Validates all DNS-resolved records for a domain and selects a safe target IP.
+ * Rejects the entire lookup if ANY returned IP points to a private/blocked range.
+ */
+export function selectSafeIp(
+  records: ReadonlyArray<{ address: string; family: number }>
+): { ok: true; ip: string; family: number } | { ok: false; error: string } {
+  const safe = selectSafeIps(records);
+  if (!safe.ok) {
+    return safe;
   }
-  return { ok: true, ip: records[0].address, family: records[0].family };
+  return { ok: true, ip: safe.targets[0].ip, family: safe.targets[0].family };
 }

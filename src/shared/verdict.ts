@@ -19,6 +19,7 @@ export interface VerdictInput {
   authorized: boolean;
   authorizationError: string | null;
   chain: CertInfo[];
+  pqcIntolerant?: boolean;
 }
 
 const STANDARD_HYBRID_GROUPS = new Set([
@@ -64,7 +65,8 @@ export function classifyAuthError(
   authorizationError: string | null,
   leaf?: CertInfo
 ): CertAuthIssueKind {
-  if (authorized && (!leaf || leaf.daysRemaining >= 0)) return 'ok';
+  const hasValidTo = Boolean(leaf?.validTo);
+  if (authorized && (!leaf || !hasValidTo || leaf.daysRemaining >= 0)) return 'ok';
   const code = (authorizationError || '').toUpperCase();
 
   if (
@@ -74,7 +76,7 @@ export function classifyAuthError(
   ) {
     return 'hostname_mismatch';
   }
-  if (code.includes('CERT_HAS_EXPIRED') || (leaf !== undefined && leaf.daysRemaining < 0)) {
+  if (code.includes('CERT_HAS_EXPIRED') || (leaf !== undefined && hasValidTo && leaf.daysRemaining < 0)) {
     return 'expired';
   }
   if (code.includes('CERT_NOT_YET_VALID')) {
@@ -163,16 +165,30 @@ function scoreKeyExchange(input: VerdictInput, cipherName: string) {
   if (tls12 && /^TLS_ECDH_/i.test(cipherName)) {
     return score(0, '本次使用静态 ECDH，缺少前向保密。', '启用 TLS 1.3 或 ECDHE。');
   }
-  if (/kyber/i.test(group)) {
+  if (tls13 && /kyber/i.test(group)) {
     return score(14, '本次使用已被 RFC 10024 替代的早期 Kyber 草案组。', '迁移到 X25519MLKEM768。');
   }
   if (tls13 && isPostQuantumGroup(name)) {
     return score(24, '已观察到 ML-KEM 组。本评分的满分适用于 RFC 10024 定义的混合组。', '优先启用 X25519MLKEM768。');
   }
   if ((tls12 || tls13) && isClassicalEcGroup(group)) {
+    if (input.pqcIntolerant) {
+      return score(
+        18,
+        '本次协商经典 ECDHE；目标在后量子 ClientHello 阶段超时或断开，探针已自动回退经典握手完成检测。',
+        '排查前置防火墙/负载均衡器对大尺寸（>1500B）后量子 ClientHello 分片的拦截，并启用 TLS 1.3 混合组 X25519MLKEM768。',
+      );
+    }
     return score(18, '本次协商经典 ECDHE，提供经典前向保密。', '启用 TLS 1.3 混合组 X25519MLKEM768，以降低长期截获流量被解密的风险。');
   }
   if (tls13 && finiteField) {
+    if (input.pqcIntolerant) {
+      return score(
+        14,
+        '本次 TLS 1.3 握手采用经典临时有限域 DH；目标在后量子 ClientHello 阶段超时或断开，探针已自动回退经典握手完成检测。',
+        '排查前置防火墙/负载均衡器对大尺寸（>1500B）后量子 ClientHello 分片的拦截，并启用 TLS 1.3 混合组 X25519MLKEM768。',
+      );
+    }
     return score(14, '本次 TLS 1.3 握手采用经典临时有限域 DH。', '优先启用 X25519MLKEM768。');
   }
   return score(0, '观测数据不足以确认协商组及其安全属性。');
@@ -212,7 +228,7 @@ function scoreCertificateTrust(
     points('cert_trust', '探针证书校验', earned, observed, reason, fix);
 
   if (kind === 'ok') {
-    if (leaf && leaf.daysRemaining <= 7) {
+    if (leaf && leaf.validTo && leaf.daysRemaining <= 7) {
       return score(SCORE_WEIGHTS.cert_trust - 3, `通过 · 剩 ${leaf.daysRemaining} 天`, '证书通过探针校验，有效期已接近结束。', '检查 ACME 自动续期并确认新证书已生效。');
     }
     return score(SCORE_WEIGHTS.cert_trust, '通过', '本次连接通过探针信任库和域名校验。');
@@ -249,7 +265,7 @@ function certificateCurve(cert: CertInfo): 256 | 384 | 521 | null {
   return null;
 }
 
-function checkChromeCa(chain: CertInfo[], observedAt: number) {
+function checkChromeCa(chain: CertInfo[], observedAt: number, authIssueKind?: CertAuthIssueKind) {
   const authorities = chain.filter((cert) => cert.role !== 'leaf');
   const affected = authorities.filter((cert) => certificateCurve(cert) === 256);
   const finding = (status: ScoreBreakdownItem['status'], observed: string, reason: string, fix?: string): ScoreBreakdownItem => ({
@@ -257,6 +273,9 @@ function checkChromeCa(chain: CertInfo[], observedAt: number) {
     max: 0, earned: 0, deduction: 0,
   });
 
+  if (chain.length === 1 && authIssueKind === 'self_signed') {
+    return finding('deduct', '自签名证书（无公共 CA 链）', '站点返回自签名叶证书，不含公共信任的根 CA 或中间 CA。');
+  }
   if (affected.length) {
     const active = observedAt >= CHROME_P256_CA_EFFECTIVE_AT;
     return finding(
@@ -288,6 +307,15 @@ function scoreLeafKey(leaf?: CertInfo) {
   if (isWeakRsaCertificate(leaf)) {
     return score(0, 'RSA 公钥位数低于 CA/Browser Forum 的 2048 位基线。', '换发 ECDSA P-384 或 RSA-3072 证书。');
   }
+  if (leaf.publicKeyType === 'ML-DSA') {
+    return score(SCORE_WEIGHTS.cert_key, '站点叶证书已采用后量子签名公钥（ML-DSA）。');
+  }
+  if (leaf.publicKeyType === 'Ed448') {
+    return score(SCORE_WEIGHTS.cert_key, '公钥采用 Ed448，达到本评分采用的高强度档位。');
+  }
+  if (leaf.publicKeyType === 'Ed25519') {
+    return score(12, '公钥采用 Ed25519，满足现代公开 HTTPS 基线。', '如需更高安全余量，续签时可选用 ECDSA P-384 或 Ed448。');
+  }
   const curve = certificateCurve(leaf);
   if (curve === 384 || curve === 521 || (leaf.publicKeyType === 'RSA' && (leaf.keyBits ?? 0) >= 3072)) {
     return score(SCORE_WEIGHTS.cert_key, '公钥达到本评分采用的 P-384 或 RSA-3072 及以上档位。');
@@ -310,7 +338,7 @@ export function evaluateVerdict(input: VerdictInput, observedAt = Date.now()): V
   const exchange = scoreKeyExchange(input, cipher);
   const suite = scoreCipher(cipher);
   const trust = scoreCertificateTrust(input, authIssueKind, leaf, suggestedDomain);
-  const chromeCa = checkChromeCa(input.chain, observedAt);
+  const chromeCa = checkChromeCa(input.chain, observedAt, authIssueKind);
   const leafKey = scoreLeafKey(leaf);
   const breakdown = [transport, exchange, suite, trust, chromeCa, leafKey];
   const rawScore = breakdown.reduce((total, item) => total + item.earned, 0);
