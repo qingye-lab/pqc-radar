@@ -2,9 +2,9 @@ import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import tls from 'node:tls';
 import type { DetailedPeerCertificate } from 'node:tls';
-import { normalizeDomain, selectSafeIp } from '../shared/domain';
-import { rankingDayStart } from '../shared/leaderboard';
-import { scoringVersionAt } from '../shared/scoringPolicy';
+import { normalizeDomain, selectSafeIp } from '../shared/domain.js';
+import { rankingDayStart } from '../shared/leaderboard.js';
+import { scoringVersionAt } from '../shared/scoringPolicy.js';
 import type {
   CertInfo,
   CipherInfo,
@@ -12,13 +12,13 @@ import type {
   ProbeError,
   ProbeResponse,
   ProbeResult,
-} from '../shared/types';
+} from '../shared/types.js';
 import {
   evaluateVerdict,
   isHybridPqGroup,
   isPostQuantumGroup,
   isStaticRsaCipher,
-} from '../shared/verdict';
+} from '../shared/verdict.js';
 
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const FORCE_REFRESH_COOLDOWN_MS = 30 * 1000; // 30 seconds per-domain refresh cooldown

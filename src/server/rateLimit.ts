@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import net from 'node:net';
-import { redisRestConfig } from './redisConfig';
+import { redisRestConfig } from './redisConfig.js';
 
 export interface RateLimitRule {
   readonly name: string;

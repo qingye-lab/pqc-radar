@@ -1,4 +1,4 @@
-import { CHROME_P256_CA_EFFECTIVE_AT, GRADE_CAPS, SCORE_WEIGHTS, gradeForScore, scoringVersionAt } from './scoringPolicy';
+import { CHROME_P256_CA_EFFECTIVE_AT, GRADE_CAPS, SCORE_WEIGHTS, gradeForScore, scoringVersionAt } from './scoringPolicy.js';
 import type {
   CertAuthIssueKind,
   CertInfo,
@@ -8,7 +8,7 @@ import type {
   ProbeResult,
   ScoreBreakdownItem,
   VerdictDetail,
-} from './types';
+} from './types.js';
 
 export interface VerdictInput {
   domain: string;

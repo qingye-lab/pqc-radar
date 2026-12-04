@@ -1,4 +1,4 @@
-import { normalizeDomain } from './domain';
+import { normalizeDomain } from './domain.js';
 
 export const DEFAULT_RANK_PRIORITY_DOMAINS = ['yanqing.li', '*.yanqing.li'] as const;
 

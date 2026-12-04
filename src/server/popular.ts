@@ -1,5 +1,5 @@
-import { normalizeDomain } from '../shared/domain';
-import type { PopularList } from '../shared/leaderboard';
+import { normalizeDomain } from '../shared/domain.js';
+import type { PopularList } from '../shared/leaderboard.js';
 
 const BASE = 'https://tranco-list.eu';
 const LIMIT = 100;

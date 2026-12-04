@@ -1,4 +1,4 @@
-import type { PresetDomain } from './types';
+import type { PresetDomain } from './types.js';
 
 export const PRESET_DOMAINS: PresetDomain[] = [
   { domain: 'cloudflare.com', label: 'Cloudflare', category: 'global' },

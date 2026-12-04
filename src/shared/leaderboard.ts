@@ -1,4 +1,4 @@
-import type { ProbeResult } from './types';
+import type { ProbeResult } from './types.js';
 
 export interface PopularDomain {
   domain: string;

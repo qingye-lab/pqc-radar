@@ -1,8 +1,8 @@
-import { rankingDayEnd, rankingDayStart, type RankedProbe } from '../shared/leaderboard';
-import { DEFAULT_RANK_PRIORITY_DOMAINS } from '../shared/rankingOrder';
-import { scoringVersionAt } from '../shared/scoringPolicy';
-import type { ProbeResult } from '../shared/types';
-import { redisRestConfig } from './redisConfig';
+import { rankingDayEnd, rankingDayStart, type RankedProbe } from '../shared/leaderboard.js';
+import { DEFAULT_RANK_PRIORITY_DOMAINS } from '../shared/rankingOrder.js';
+import { scoringVersionAt } from '../shared/scoringPolicy.js';
+import type { ProbeResult } from '../shared/types.js';
+import { redisRestConfig } from './redisConfig.js';
 
 export const RANK_LIMIT = 100;
 export const RANK_CAPACITY = 2000;

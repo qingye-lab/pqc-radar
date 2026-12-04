@@ -1,4 +1,4 @@
-import type { Grade } from './types';
+import type { Grade } from './types.js';
 
 export const CHROME_P256_CA_EFFECTIVE_AT = Date.parse('2027-03-15T00:00:00Z');
 

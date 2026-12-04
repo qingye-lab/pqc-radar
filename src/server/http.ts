@@ -1,13 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { normalizeDomain } from '../shared/domain';
-import { PRESET_DOMAINS } from '../shared/presets';
-import { parseRankPriorityDomains } from '../shared/rankingOrder';
-import { isRankingDay, rankingDayEnd, rankingDayStart, type LeaderboardResponse, type RankedProbe } from '../shared/leaderboard';
-import type { ProbeResponse } from '../shared/types';
-import { applyCorsAndSecurityHeaders, evaluateRequestGuard } from './guard';
-import { getPopularList } from './popular';
-import { mapErrorStatus, peekCachedProbe, probeDomain } from './probe';
-import { rankedProbe, type RankingStore } from './ranking';
+import { normalizeDomain } from '../shared/domain.js';
+import { PRESET_DOMAINS } from '../shared/presets.js';
+import { parseRankPriorityDomains } from '../shared/rankingOrder.js';
+import { isRankingDay, rankingDayEnd, rankingDayStart, type LeaderboardResponse, type RankedProbe } from '../shared/leaderboard.js';
+import type { ProbeResponse } from '../shared/types.js';
+import { applyCorsAndSecurityHeaders, evaluateRequestGuard } from './guard.js';
+import { getPopularList } from './popular.js';
+import { mapErrorStatus, peekCachedProbe, probeDomain } from './probe.js';
+import { rankedProbe, type RankingStore } from './ranking.js';
 import {
   applyRateLimitHeaders,
   getClientIp,
@@ -16,7 +16,7 @@ import {
   hashIdentifier,
   type RateLimitDecision,
   type RateLimiter,
-} from './rateLimit';
+} from './rateLimit.js';
 
 export interface ServeOptions {
   limiter?: RateLimiter;

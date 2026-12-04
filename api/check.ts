@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { serveProbe } from '../src/server/http';
-import { createRedisRankingFromEnv } from '../src/server/ranking';
+import { serveProbe } from '../src/server/http.js';
+import { createRedisRankingFromEnv } from '../src/server/ranking.js';
 
 const store = createRedisRankingFromEnv();
 
