@@ -82,7 +82,7 @@ export function UpgradeGuide({ result, onNotify }: UpgradeGuideProps) {
             ))}
           </ul>
         ) : result.authorized && checkedCa ? (
-          <p>本次观测通过了证书校验，取得的 CA 链未命中 Chrome 的 P-256 CA 规则。</p>
+          <p>本次观测通过了证书校验，签发 CA 未使用 P-256。</p>
         ) : null}
         {!hasLeafKeyAdvice && (
           <p>新签网站证书优先选 ECDSA P-384，需要 RSA 时选 RSA-3072。</p>

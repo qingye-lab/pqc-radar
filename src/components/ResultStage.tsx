@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { GRADE_TOKENS } from '../lib/gradeStyles';
 import { certificateStatus, certificateValidity, formatCheckedAt, keyExchangeStatus, keyExchangeType } from '../lib/report';
 import type { CertAuthIssueKind, ProbeResult } from '../shared/types';
+import { chromeCaGate } from '../shared/verdict';
 import { CertChainFlow } from './CertChainFlow';
 import { UpgradeGuide } from './UpgradeGuide';
 
@@ -242,7 +243,9 @@ export function ResultStage({
                         </div>
                         {item.id !== 'grade_cap' && (
                           <span className="diagnosis-score" data-status={item.status}>
-                            {item.id === 'chrome_ca' ? '评级条件' : `${item.earned} / ${item.max}`}
+                            {item.id === 'chrome_ca'
+                              ? <>等级门槛 · {chromeCaGate(item)}<small>不计分</small></>
+                              : `${item.earned} / ${item.max}`}
                           </span>
                         )}
                       </li>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CHROME_P256_CA_EFFECTIVE_AT, gradeForScore } from '../src/shared/scoringPolicy';
 import type { CertInfo, ProbeResult, VerdictDetail } from '../src/shared/types';
-import { compareBattle, evaluateVerdict, type VerdictInput } from '../src/shared/verdict';
+import { chromeCaGate, compareBattle, evaluateVerdict, type VerdictInput } from '../src/shared/verdict';
 
 function makeCert(overrides?: Partial<CertInfo>): CertInfo {
   return {
@@ -408,6 +408,7 @@ describe('scoring against current standards and Chrome transition', () => {
     expect(pending.scoreBreakdown.find(({ id }) => id === 'chrome_ca')).toMatchObject({ deduction: 0, max: 0, observed: '待迁移 · Affected issuer' });
     expect(effective.scoreBreakdown.find(({ id }) => id === 'chrome_ca')).toMatchObject({ deduction: 0, max: 0, observed: '命中停信规则 · Affected issuer' });
     expect(effective.scoreBreakdown.find(({ id }) => id === 'cert_trust')?.earned).toBe(20);
+    expect([pending, effective].map((v) => chromeCaGate(v.scoreBreakdown.find(({ id }) => id === 'chrome_ca')!))).toEqual(['未通过', '未通过']);
     expect([pending.rawScore, effective.rawScore]).toEqual([100, 100]);
     expect(pending.scoreBreakdown.find(({ id }) => id === 'grade_cap')?.reason).toBe(
       '评为 S 级还需确认根 CA 和中间 CA 符合 Chrome 迁移要求（待迁移 · Affected issuer）。',
@@ -425,7 +426,7 @@ describe('scoring against current standards and Chrome transition', () => {
     const verdict = evaluateVerdict(input, at);
     expect([verdict.grade, verdict.score]).toEqual(['S', 97]);
     expect(verdict.scoreBreakdown.find(({ id }) => id === 'cert_key')?.earned).toBe(12);
-    expect(verdict.scoreBreakdown.find(({ id }) => id === 'chrome_ca')?.status).toBe('pass');
+    expect(chromeCaGate(verdict.scoreBreakdown.find(({ id }) => id === 'chrome_ca')!)).toBe('通过');
     assertBreakdownMath(verdict);
   });
 
@@ -434,6 +435,7 @@ describe('scoring against current standards and Chrome transition', () => {
     expect(verdict.grade).toBe('A');
     expect(verdict.scoreBreakdown.find(({ id }) => id === 'chrome_ca')).toMatchObject({ deduction: 0, observed: 'CA 信息不全' });
     expect(verdict.scoreBreakdown.find(({ id }) => id === 'grade_cap')?.reason).toContain('CA 信息不全');
+    expect(chromeCaGate(verdict.scoreBreakdown.find(({ id }) => id === 'chrome_ca')!)).toBe('待核对');
     assertBreakdownMath(verdict);
   });
 

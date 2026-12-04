@@ -265,6 +265,14 @@ function certificateCurve(cert: CertInfo): 256 | 384 | 521 | null {
   return null;
 }
 
+const CHROME_CA_INCOMPLETE = 'CA 信息不全';
+
+/** Chrome CA 迁移不计分，只决定能否评 S，界面按门槛状态展示。 */
+export function chromeCaGate({ status, observed }: Pick<ScoreBreakdownItem, 'status' | 'observed'>): '通过' | '待核对' | '未通过' {
+  if (status === 'pass') return '通过';
+  return observed === CHROME_CA_INCOMPLETE ? '待核对' : '未通过';
+}
+
 function checkChromeCa(chain: CertInfo[], observedAt: number, authIssueKind?: CertAuthIssueKind) {
   const authorities = chain.filter((cert) => cert.role !== 'leaf');
   const affected = authorities.filter((cert) => certificateCurve(cert) === 256);
@@ -289,9 +297,9 @@ function checkChromeCa(chain: CertInfo[], observedAt: number, authIssueKind?: Ce
   }
   if (!authorities.some((cert) => cert.role === 'root') || authorities.some((cert) =>
     cert.publicKeyType === 'Unknown' || (cert.publicKeyType === 'ECDSA' && certificateCurve(cert) === null))) {
-    return finding('deduct', 'CA 信息不全', '探针未获得完整可判读的 CA 证书，无法确认这条链是否涉及 P-256 CA。', '在 Chrome 中检查实际采用的根 CA 和中间 CA。');
+    return finding('deduct', CHROME_CA_INCOMPLETE, '探针未获得完整可判读的 CA 证书，无法确认这条链是否涉及 P-256 CA。', '在 Chrome 中检查实际采用的根 CA 和中间 CA。');
   }
-  return finding('pass', '观测链未见 P-256 CA', '本次取得的 CA 证书未命中 Google 公告所列的 P-256 规则。');
+  return finding('pass', '观测链未见 P-256 CA', '本次观测链的签发 CA 未使用 P-256，未触发 Chrome 2027-03-15 停信规则。网站自身证书的公钥单独评分。');
 }
 
 function isWeakRsaCertificate(cert: CertInfo): boolean {

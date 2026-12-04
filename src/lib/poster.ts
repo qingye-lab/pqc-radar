@@ -1,5 +1,5 @@
 import type { CertInfo, Grade, ProbeResult, ScoreBreakdownItem } from '../shared/types';
-import { compareBattle } from '../shared/verdict';
+import { chromeCaGate, compareBattle } from '../shared/verdict';
 import {
   certificateStatus,
   certificateValidity,
@@ -401,7 +401,7 @@ function warningLine(result: ProbeResult): { text: string; colorKey: 'err' | 'wa
 
 function formatScoreValue(item: ScoreBreakdownItem): string {
   if (item.id === 'grade_cap') return `${item.earned}`;
-  if (item.id === 'chrome_ca') return '评级条件';
+  if (item.id === 'chrome_ca') return `门槛${chromeCaGate(item)}`;
   return `${item.earned} / ${item.max}`;
 }
 

@@ -816,6 +816,11 @@
 .diagnosis-score {
   flex: none;
   font-family: var(--font-mono);
+  text-align: end;
+}
+.diagnosis-score small {
+  display: block;
+  color: var(--fg-3);
 }
 .diagnosis-score[data-status='fail'] {
   color: var(--err);
