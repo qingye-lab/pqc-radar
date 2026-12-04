@@ -1,6 +1,6 @@
 # 量子锁雷达 · Quantum Lock Radar
 
-实时 **TLS 1.3 后量子密钥交换（PQC / ML-KEM）** 域名探测仪。基于 **Node.js 24 + OpenSSL 3.5+**，在 300ms 内完成真实 TLS 握手，一键检测任意网站是否已部署 `X25519MLKEM768` 抗量子混合加密，支持大厂实测榜、域名 PK 对决与高清战报海报 PNG 导出。
+实时 **TLS 1.3 后量子密钥交换（PQC / ML-KEM）** 域名探测仪。基于 **Node.js 24+（生产环境 26 LTS）+ OpenSSL 3.5+**，在 300ms 内完成真实 TLS 握手，一键检测任意网站是否已部署 `X25519MLKEM768` 抗量子混合加密，支持大厂实测榜、域名 PK 对决与高清战报海报 PNG 导出。
 
 ## 核心特性
 
@@ -13,7 +13,7 @@
 ## 技术栈
 
 - **Frontend**: Vite 6 + React 19 + TypeScript + Tailwind CSS v4 + Lucide Icons
-- **Serverless Probe**: Node.js 24 (`node:tls`, `node:crypto`, `node:dns/promises`) + 5 分钟内存 TTL 缓存
+- **Serverless Probe**: Node.js 26 LTS（兼容 Node.js 24+，`node:tls`, `node:crypto`, `node:dns/promises`）+ 5 分钟内存 TTL 缓存
 - **Testing**: Vitest
 
 ## 本地开发
@@ -99,10 +99,10 @@ pnpm probe:verify cloudflare.com github.com anthropic.com
 
 ## 一键部署到 Vercel
 
-项目已内置 `vercel.json` 与 `"engines": { "node": "24.x" }`：
+项目已内置 `vercel.json`（推荐在 Vercel 直接使用最新 LTS **Node.js 26.x**）：
 
 1. 将本目录推送至 GitHub / GitLab 仓库，或在项目根目录执行 `npx vercel`。
-2. 在 Vercel Project Settings → **Node.js Version** 确认选择 **24.x**。
+2. 在 Vercel Project Settings → **Node.js Version** 确认选择 **26.x**（默认最新 LTS；如旧项目为 22.x 及以下请升级至 24.x 或 26.x 以获得 OpenSSL 3.5+）。
 3. （可选）配置环境变量 `VITE_PERSONAL_SITE_URL`、`VITE_ITOOLS_URL`、`VITE_UMAMI_ORIGIN`、`VITE_UMAMI_WEBSITE_ID`，以及 Upstash Redis（同时启用公开排行与分布式防刷）。
 4. 点击 Deploy，前端静态产物与 `/api/check` Serverless 探针将自动协同部署上线。
 
