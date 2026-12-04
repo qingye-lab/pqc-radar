@@ -1,11 +1,16 @@
 import { ArrowRight, ChevronDown, RefreshCw, Share2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { GRADE_TOKENS } from '../lib/gradeStyles';
 import { certificateStatus, certificateValidity, formatCheckedAt, keyExchangeStatus, keyExchangeType } from '../lib/report';
 import type { CertAuthIssueKind, ProbeResult } from '../shared/types';
 import { chromeCaGate } from '../shared/verdict';
-import { CertChainFlow } from './CertChainFlow';
-import { UpgradeGuide } from './UpgradeGuide';
+
+const CertChainFlow = lazy(() =>
+  import('./CertChainFlow').then((m) => ({ default: m.CertChainFlow }))
+);
+const UpgradeGuide = lazy(() =>
+  import('./UpgradeGuide').then((m) => ({ default: m.UpgradeGuide }))
+);
 
 export type DetailTab = 'diagnosis' | 'chain' | 'upgrade';
 
@@ -255,15 +260,21 @@ export function ResultStage({
               )}
 
               {activeTab === 'chain' && (
-                <CertChainFlow
-                  chain={result.chain}
-                  authorized={result.authorized}
-                  authorizationError={result.authorizationError}
-                  authIssueKind={verdict.authIssueKind}
-                  domain={displayDomain}
-                />
+                <Suspense fallback={null}>
+                  <CertChainFlow
+                    chain={result.chain}
+                    authorized={result.authorized}
+                    authorizationError={result.authorizationError}
+                    authIssueKind={verdict.authIssueKind}
+                    domain={displayDomain}
+                  />
+                </Suspense>
               )}
-              {activeTab === 'upgrade' && <UpgradeGuide result={result} onNotify={onNotify} />}
+              {activeTab === 'upgrade' && (
+                <Suspense fallback={null}>
+                  <UpgradeGuide result={result} onNotify={onNotify} />
+                </Suspense>
+              )}
             </div>
           </>
         )}

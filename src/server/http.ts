@@ -107,6 +107,7 @@ export async function serveProbe(
   const ipHash = hashIdentifier(getClientIp(req, env), env);
 
   // Step 1: Base IP rate limit (batched into 1 round-trip for POST)
+  let baseRateLimitDecision: RateLimitDecision | null = null;
   if (!rateLimitDisabled) {
     const baseChecks: RateLimitCheck[] = method === 'POST'
       ? [
@@ -122,14 +123,14 @@ export async function serveProbe(
       return;
     }
 
-    const tightestBase = baseDecisions.reduce((tightest, current) =>
+    baseRateLimitDecision = baseDecisions.reduce((tightest, current) =>
       current.remaining < tightest.remaining ? current : tightest
     );
-    applyRateLimitHeaders(res, tightestBase);
   }
 
   // Step 2: Validate domain before consuming live probe or refresh quotas
   if (!rawDomain || rawDomain.length > 300) {
+    if (baseRateLimitDecision) applyRateLimitHeaders(res, baseRateLimitDecision);
     sendJson(res, 400, {
       ok: false,
       code: 'INVALID_DOMAIN',
@@ -140,6 +141,7 @@ export async function serveProbe(
 
   const parsed = normalizeDomain(rawDomain);
   if (!parsed.ok) {
+    if (baseRateLimitDecision) applyRateLimitHeaders(res, baseRateLimitDecision);
     sendJson(res, 400, {
       ok: false,
       code: 'INVALID_DOMAIN',
@@ -199,6 +201,7 @@ export async function serveProbe(
     const runProbe = options?.probeFn ?? probeDomain;
     const result = await runProbe(rawDomain, { forceRefresh });
     if (!result.ok) {
+      if (baseRateLimitDecision) applyRateLimitHeaders(res, baseRateLimitDecision);
       if (result.code === 'RATE_LIMITED' && result.retryAfterSec) {
         res.setHeader('Retry-After', String(result.retryAfterSec));
       }
@@ -206,6 +209,7 @@ export async function serveProbe(
       return;
     }
     if (method === 'POST') {
+      if (baseRateLimitDecision) applyRateLimitHeaders(res, baseRateLimitDecision);
       let ranked = false;
       if (store) {
         try {
@@ -217,9 +221,18 @@ export async function serveProbe(
       }
       sendJson(res, 200, { ...result, ranked });
     } else {
-      sendJson(res, 200, result);
+      const now = Date.now();
+      const probeCacheControl =
+        !forceRefresh && rankingDayEnd(now) - now > 180_000
+          ? 'public, max-age=0, s-maxage=60, stale-while-revalidate=120'
+          : 'no-store';
+      if (probeCacheControl === 'no-store' && baseRateLimitDecision) {
+        applyRateLimitHeaders(res, baseRateLimitDecision);
+      }
+      sendJson(res, 200, result, probeCacheControl);
     }
   } catch {
+    if (baseRateLimitDecision) applyRateLimitHeaders(res, baseRateLimitDecision);
     sendJson(res, 500, { ok: false, code: 'INTERNAL_ERROR', error: '探测服务异常，请稍后重试' });
   }
 }
@@ -281,9 +294,12 @@ export async function serveLeaderboard(
   const now = Date.now();
   const cutoff = rankingDayStart(now);
   const isToday = ({ checkedAt }: RankedProbe) => isRankingDay(checkedAt, cutoff);
-  const cacheControl = rankingDayEnd(now) - now > 60_000
-    ? 'public, max-age=0, s-maxage=15, stale-while-revalidate=45'
-    : 'no-store';
+  const msUntilDayEnd = rankingDayEnd(now) - now;
+  const cacheControl = msUntilDayEnd > 360_000
+    ? 'public, max-age=0, s-maxage=60, stale-while-revalidate=300'
+    : msUntilDayEnd > 60_000
+      ? 'public, max-age=0, s-maxage=15, stale-while-revalidate=45'
+      : 'no-store';
   if (cacheControl === 'no-store' && rateLimitDecision) {
     applyRateLimitHeaders(res, rateLimitDecision);
   }

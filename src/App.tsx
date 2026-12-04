@@ -1,8 +1,6 @@
 import { ArrowRight, Loader2, Moon, Sun, X } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { BattleStage } from './components/BattleStage';
-import { LeaderboardPanel, type LeaderboardFilter } from './components/LeaderboardPanel';
-import { MythBusterSection } from './components/MythBusterSection';
+import type { LeaderboardFilter } from './components/LeaderboardPanel';
 import type { PosterPayload } from './components/PosterModal';
 import { QingyeFooter } from './components/QingyeFooter';
 import { ResultStage, ResultStageSkeleton, type DetailTab } from './components/ResultStage';
@@ -13,6 +11,15 @@ import { PERSONAL_SITE_DOMAIN } from './lib/links';
 import { rankingDayEnd, rankingDayStart, type LeaderboardResponse } from './shared/leaderboard';
 import type { ProbeResult } from './shared/types';
 
+const BattleStage = lazy(() =>
+  import('./components/BattleStage').then((m) => ({ default: m.BattleStage }))
+);
+const LeaderboardPanel = lazy(() =>
+  import('./components/LeaderboardPanel').then((m) => ({ default: m.LeaderboardPanel }))
+);
+const MythBusterSection = lazy(() =>
+  import('./components/MythBusterSection').then((m) => ({ default: m.MythBusterSection }))
+);
 const PosterModal = lazy(() =>
   import('./components/PosterModal').then((m) => ({ default: m.PosterModal }))
 );
@@ -579,27 +586,33 @@ export default function App() {
             )}
           </div>
         ) : (
-          <BattleStage
-            initialLeft={battlePair.left}
-            initialRight={battlePair.right}
-            initialSource={battleSource}
-            autoRunKey={battleAutoRunKey}
-            onOpenBattlePoster={handleOpenBattlePoster}
-            onResults={rememberResults}
-            onUrlSync={handleSyncSearch}
-          />
+          <Suspense fallback={<ResultStageSkeleton />}>
+            <BattleStage
+              initialLeft={battlePair.left}
+              initialRight={battlePair.right}
+              initialSource={battleSource}
+              autoRunKey={battleAutoRunKey}
+              onOpenBattlePoster={handleOpenBattlePoster}
+              onResults={rememberResults}
+              onUrlSync={handleSyncSearch}
+            />
+          </Suspense>
         )}
 
-        <LeaderboardPanel
-          data={leaderboard}
-          sessionResults={sessionResults}
-          rankingDay={rankingDay}
-          filter={leaderboardFilter}
-          onFilterChange={handleFilterChange}
-          onProbeDomain={handleProbeFromLeaderboard}
-          probing={scanning}
-        />
-        <MythBusterSection />
+        <Suspense fallback={<section id="leaderboard" className="leaderboard" aria-label="实测榜" aria-busy="true" />}>
+          <LeaderboardPanel
+            data={leaderboard}
+            sessionResults={sessionResults}
+            rankingDay={rankingDay}
+            filter={leaderboardFilter}
+            onFilterChange={handleFilterChange}
+            onProbeDomain={handleProbeFromLeaderboard}
+            probing={scanning}
+          />
+        </Suspense>
+        <Suspense fallback={null}>
+          <MythBusterSection />
+        </Suspense>
       </main>
 
       <QingyeFooter />

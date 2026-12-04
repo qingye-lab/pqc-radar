@@ -463,6 +463,7 @@ describe('serveProbe & serveLeaderboard anti-abuse enforcement', () => {
   });
 
   it('omits X-RateLimit-* headers on CDN-cached 200 leaderboard responses but includes them on 429', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 11, 4, 12, 0, 0));
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 404 })));
     const limiter = createMemoryRateLimiter();
     const env = { PQC_RL_LEADERBOARD_1M: '1', PQC_RANK_PRIORITY_DOMAINS: 'example.com,*.example.com' };
@@ -475,7 +476,8 @@ describe('serveProbe & serveLeaderboard anti-abuse enforcement', () => {
       { limiter, env }
     );
     expect(okRes.res.statusCode).toBe(200);
-    expect(okRes.headers.get('cache-control')).toContain('s-maxage=15');
+    expect(okRes.headers.get('cache-control')).toContain('s-maxage=60');
+    expect(okRes.headers.get('cache-control')).toContain('stale-while-revalidate=300');
     expect(okRes.headers.get('x-ratelimit-remaining')).toBeUndefined();
     expect(okRes.headers.get('x-ratelimit-limit')).toBeUndefined();
     expect(okRes.headers.get('x-ratelimit-reset')).toBeUndefined();
@@ -493,5 +495,65 @@ describe('serveProbe & serveLeaderboard anti-abuse enforcement', () => {
     expect(limitedRes.headers.get('x-ratelimit-limit')).toBe('1');
     expect(limitedRes.headers.get('x-ratelimit-remaining')).toBe('0');
     expect(limitedRes.headers.get('x-ratelimit-reset')).toBeDefined();
+  });
+
+  it('CDN-caches non-refresh GET /api/check without X-RateLimit-* while keeping refresh and POST uncached', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.UTC(2026, 11, 4, 12, 0, 0));
+    const limiter = createMemoryRateLimiter();
+    const probeFn = vi.fn().mockResolvedValue(SAMPLE_RESULT);
+    const env = {};
+
+    const getRes = mockRes();
+    await serveProbe(
+      mockReq({
+        method: 'GET',
+        url: '/api/check?domain=cloudflare.com',
+        headers: { host: 'pqc.yanqing.li' },
+      }),
+      getRes.res,
+      null,
+      { limiter, env, probeFn, isCachedFn: () => true }
+    );
+    expect(getRes.res.statusCode).toBe(200);
+    expect(getRes.headers.get('cache-control')).toBe(
+      'public, max-age=0, s-maxage=60, stale-while-revalidate=120'
+    );
+    expect(getRes.headers.get('x-ratelimit-limit')).toBeUndefined();
+    expect(getRes.headers.get('x-ratelimit-remaining')).toBeUndefined();
+    expect(getRes.headers.get('x-ratelimit-reset')).toBeUndefined();
+
+    const refreshRes = mockRes();
+    await serveProbe(
+      mockReq({
+        method: 'GET',
+        url: '/api/check?domain=cloudflare.com&refresh=1',
+        headers: { host: 'pqc.yanqing.li' },
+      }),
+      refreshRes.res,
+      null,
+      { limiter, env, probeFn, isCachedFn: () => false }
+    );
+    expect(refreshRes.res.statusCode).toBe(200);
+    expect(refreshRes.headers.get('cache-control')).toBe('no-store');
+    expect(refreshRes.headers.get('x-ratelimit-limit')).toBeDefined();
+
+    const postRes = mockRes();
+    await serveProbe(
+      mockReq({
+        method: 'POST',
+        url: '/api/check?domain=cloudflare.com',
+        headers: {
+          host: 'pqc.yanqing.li',
+          origin: 'https://pqc.yanqing.li',
+          'x-pqc-client': 'web',
+        },
+      }),
+      postRes.res,
+      null,
+      { limiter, env, probeFn, isCachedFn: () => true }
+    );
+    expect(postRes.res.statusCode).toBe(200);
+    expect(postRes.headers.get('cache-control')).toBe('no-store');
+    expect(postRes.headers.get('x-ratelimit-limit')).toBeDefined();
   });
 });
