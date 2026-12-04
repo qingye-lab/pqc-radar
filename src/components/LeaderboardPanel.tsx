@@ -3,7 +3,6 @@ import { Fragment, useState } from 'react';
 import { track } from '../lib/analytics';
 import { GRADE_TOKENS } from '../lib/gradeStyles';
 import { isRankingDay, type LeaderboardResponse, type RankedProbe } from '../shared/leaderboard';
-import { DEFAULT_RANK_PRIORITY_DOMAINS, orderRankedSites } from '../shared/rankingOrder';
 import { scoringVersionAt } from '../shared/scoringPolicy';
 import { PRESET_DOMAINS } from '../shared/presets';
 
@@ -49,7 +48,6 @@ export function LeaderboardPanel({
   const version = scoringVersionAt(Date.now());
   const isCurrent = (result: RankedProbe) =>
     result.verdict.scoringVersion === version && isRankingDay(result.checkedAt, rankingDay);
-  const priorityDomains = data?.priorityDomains ?? DEFAULT_RANK_PRIORITY_DOMAINS;
   const measured = new Map<string, RankedProbe>();
   for (const result of [...(data?.popularResults ?? []), ...sessionResults]) {
     if (!isCurrent(result)) continue;
@@ -65,7 +63,9 @@ export function LeaderboardPanel({
   const publicRanking = data?.ranking.status === 'ready';
   const rankRows = publicRanking
     ? data.ranking.rows.filter(isCurrent)
-    : orderRankedSites(sessionResults.filter(isCurrent), priorityDomains);
+    : [...sessionResults.filter(isCurrent)].sort(
+      (a, b) => b.verdict.score - a.verdict.score || (a.domain === b.domain ? 0 : a.domain < b.domain ? 1 : -1)
+    );
   const scoreRows: DisplayRow[] = rankRows.map((result, index) => ({
     domain: result.domain, label: result.displayDomain, rank: index + 1, result,
   }));
@@ -212,10 +212,6 @@ export function LeaderboardPanel({
           </tbody>
         </table>
       </div>
-
-      {section === 'scores' && priorityDomains.length > 0 && (
-        <p className="leaderboard-tie-note">同分优先 · {priorityDomains.join('、')}</p>
-      )}
 
       {numberOfPages > 1 && (
         <nav className="leaderboard-pagination" aria-label="榜单分页">

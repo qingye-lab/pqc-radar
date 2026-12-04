@@ -21,7 +21,7 @@ function localProbeApi(path: string, priorityDomains?: string): Plugin {
       server.httpServer?.once('close', () => store?.close());
       server.middlewares.use('/api/check', (req, res) => void serveProbe(req, res, req.method === 'POST' ? getStore() : null));
       server.middlewares.use('/api/leaderboard', (req, res) => void serveLeaderboard(req, res, getStore(), {
-        env: { ...process.env, PQC_RANK_PRIORITY_DOMAINS: priorityDomains },
+        env: priorityDomains !== undefined ? { ...process.env, PQC_RANK_PRIORITY_DOMAINS: priorityDomains } : process.env,
       }));
     },
   };
@@ -42,7 +42,7 @@ function socialCover(siteUrl?: string): Plugin {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), ['VITE_', 'PQC_']);
   const vercelHost = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL;
-  const siteUrl = env.VITE_SITE_URL || (vercelHost && `https://${vercelHost}`);
+  const siteUrl = env.VITE_SITE_URL || (vercelHost && `https://${vercelHost}`) || 'https://pqc.yanqing.li';
   return {
     plugins: [
       react(),

@@ -1,13 +1,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { normalizeDomain } from '../shared/domain.js';
 import { PRESET_DOMAINS } from '../shared/presets.js';
-import { parseRankPriorityDomains } from '../shared/rankingOrder.js';
 import { isRankingDay, rankingDayEnd, rankingDayStart, type LeaderboardResponse, type RankedProbe } from '../shared/leaderboard.js';
 import type { ProbeResponse } from '../shared/types.js';
 import { applyCorsAndSecurityHeaders, evaluateRequestGuard } from './guard.js';
 import { getPopularList } from './popular.js';
 import { mapErrorStatus, peekCachedProbe, probeDomain } from './probe.js';
 import { rankedProbe, type RankingStore } from './ranking.js';
+import { parseRankPriorityDomains } from './rankingOrder.js';
 import {
   applyRateLimitHeaders,
   getClientIp,
@@ -247,7 +247,6 @@ export async function serveLeaderboard(
   sendJson(res, 200, {
     popular: domainList,
     popularResults: results.filter(isToday),
-    priorityDomains,
     ranking: { ...scores, rows: scores.rows.filter(isToday) },
   } satisfies LeaderboardResponse, cacheControl);
 }

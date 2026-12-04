@@ -1,5 +1,4 @@
 import { rankingDayEnd, rankingDayStart, type RankedProbe } from '../shared/leaderboard.js';
-import { DEFAULT_RANK_PRIORITY_DOMAINS } from '../shared/rankingOrder.js';
 import { scoringVersionAt } from '../shared/scoringPolicy.js';
 import type { ProbeResult } from '../shared/types.js';
 import { redisRestConfig } from './redisConfig.js';
@@ -132,7 +131,7 @@ export function createRedisRankingFromEnv(): RankingStore | null {
         row.verdict.score, JSON.stringify(row), RANK_CAPACITY, rankingDayEnd(now) / 1000,
       );
     },
-    async list(priorityDomains = DEFAULT_RANK_PRIORITY_DOMAINS) {
+    async list(priorityDomains: readonly string[] = []) {
       return decodeRows(await evalScript<Array<string | null>>(
         scoringVersionAt(Date.now()), LIST, rankingDayStart(), RANK_LIMIT, ...priorityDomains,
       ));

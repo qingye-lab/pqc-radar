@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createLocalRanking } from '../src/server/localRanking';
+import { orderRankedSites, parseRankPriorityDomains } from '../src/server/rankingOrder';
 import { rankingDayStart, type RankedProbe } from '../src/shared/leaderboard';
-import { orderRankedSites, parseRankPriorityDomains } from '../src/shared/rankingOrder';
 import { CHROME_P256_CA_EFFECTIVE_AT, scoringVersionAt } from '../src/shared/scoringPolicy';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -99,15 +99,15 @@ describe('local ranking', () => {
     try {
       const others = Array.from({ length: 101 }, (_, index) => `z${index}.example`);
       for (const domain of others) await store.save(row(domain, 80, today));
-      await store.save(row('docs.yanqing.li', 80, today));
+      await store.save(row('docs.priority.example', 80, today));
       await store.save(row('higher.example', 81, today));
-      await store.save(row('lower.yanqing.li', 79, today));
+      await store.save(row('lower.priority.example', 79, today));
 
-      expect((await store.list()).slice(0, 2).map(({ domain }) => domain))
-        .toEqual(['higher.example', 'docs.yanqing.li']);
-      expect((await store.list([])).some(({ domain }) => domain === 'docs.yanqing.li')).toBe(false);
-      expect((await store.findByDomains(['absent.example', 'lower.yanqing.li'])).map(({ domain }) => domain))
-        .toEqual(['lower.yanqing.li']);
+      expect((await store.list()).some(({ domain }) => domain === 'docs.priority.example')).toBe(false);
+      expect((await store.list(['*.priority.example'])).slice(0, 2).map(({ domain }) => domain))
+        .toEqual(['higher.example', 'docs.priority.example']);
+      expect((await store.findByDomains(['absent.example', 'lower.priority.example'])).map(({ domain }) => domain))
+        .toEqual(['lower.priority.example']);
     } finally {
       store.close();
     }
@@ -115,16 +115,28 @@ describe('local ranking', () => {
 
 });
 
-it('accepts precise configured hostnames and subdomains without broad suffix matches', () => {
-  const patterns = parseRankPriorityDomains('news.example,*.yanqing.li,https://bad.example,*.yanqing.li');
-  expect(patterns).toEqual(['news.example', '*.yanqing.li']);
+it('defaults to no hardcoded priority domains and parses configurable lists cleanly', () => {
+  expect(parseRankPriorityDomains()).toEqual([]);
+  expect(parseRankPriorityDomains('')).toEqual([]);
+  expect(parseRankPriorityDomains('  ')).toEqual([]);
+  expect(parseRankPriorityDomains('["news.example", "*.priority.example"]')).toEqual([
+    'news.example',
+    '*.priority.example',
+  ]);
+  expect(parseRankPriorityDomains(['news.example', '*.priority.example'])).toEqual([
+    'news.example',
+    '*.priority.example',
+  ]);
+
+  const patterns = parseRankPriorityDomains('news.example,*.priority.example,https://bad.example,*.priority.example');
+  expect(patterns).toEqual(['news.example', '*.priority.example']);
   const date = new Date().toISOString();
   expect(orderRankedSites([
-    row('yanqing.li', 80, date),
-    row('fake-yanqing.li', 80, date),
-    row('www.yanqing.li', 80, date),
+    row('priority.example', 80, date),
+    row('fake-priority.example', 80, date),
+    row('www.priority.example', 80, date),
     row('news.example', 80, date),
-    row('lower.yanqing.li', 79, date),
+    row('lower.priority.example', 79, date),
   ], patterns).map(({ domain }) => domain))
-    .toEqual(['www.yanqing.li', 'news.example', 'yanqing.li', 'fake-yanqing.li', 'lower.yanqing.li']);
+    .toEqual(['www.priority.example', 'news.example', 'priority.example', 'fake-priority.example', 'lower.priority.example']);
 });

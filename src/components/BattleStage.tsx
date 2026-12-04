@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { track, type EventMap } from '../lib/analytics';
 import { checkDomain } from '../lib/api';
 import { certificateStatus, certificateValidity, formatCheckedAt, keyExchangeStatus, keyExchangeType, shareResultUrl } from '../lib/report';
+import { PERSONAL_SITE_DOMAIN } from '../shared/links';
 import { BATTLE_PRESETS } from '../shared/presets';
 import type { ProbeResult } from '../shared/types';
 import { ResultStageSkeleton } from './ResultStage';
@@ -181,7 +182,7 @@ export function BattleStage({
               autoCapitalize="none"
               spellCheck={false}
               value={inputs[side]}
-              placeholder={side === 'left' ? 'cloudflare.com' : 'github.com'}
+              placeholder={side === 'left' ? PERSONAL_SITE_DOMAIN : 'github.com'}
               onChange={(event) => {
                 setInputs({ ...inputs, [side]: event.target.value });
                 setError(null);

@@ -19,7 +19,6 @@ export type RankedProbe = Pick<ProbeResult, 'domain' | 'displayDomain' | 'checke
 export interface LeaderboardResponse {
   popular: PopularList | null;
   popularResults?: RankedProbe[];
-  priorityDomains?: readonly string[];
   ranking: {
     status: 'ready' | 'unavailable' | 'disabled';
     rows: RankedProbe[];

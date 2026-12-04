@@ -1,12 +1,27 @@
-import { normalizeDomain } from './domain.js';
+import { normalizeDomain } from '../shared/domain.js';
 
-export const DEFAULT_RANK_PRIORITY_DOMAINS = ['yanqing.li', '*.yanqing.li'] as const;
+function extractEntries(value?: string | readonly string[]): readonly string[] {
+  if (value === undefined) return [];
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed.filter((item): item is string => typeof item === 'string');
+      }
+    } catch {
+      // Fall back to delimiter-based parsing when not valid JSON.
+    }
+  }
+  return trimmed.split(/[\s,]+/);
+}
 
-export function parseRankPriorityDomains(value?: string): readonly string[] {
-  if (value === undefined) return DEFAULT_RANK_PRIORITY_DOMAINS;
-
+export function parseRankPriorityDomains(value?: string | readonly string[]): readonly string[] {
   const domains = new Set<string>();
-  for (const entry of value.split(/[\s,]+/)) {
+  for (const rawEntry of extractEntries(value)) {
+    const entry = rawEntry.trim();
     if (!entry) continue;
     const wildcard = entry.startsWith('*.');
     const name = wildcard ? entry.slice(2) : entry;
@@ -25,7 +40,7 @@ function isPriorityDomain(domain: string, ranges: readonly string[]): boolean {
 
 export function orderRankedSites<T extends { domain: string; verdict: { score: number } }>(
   sites: readonly T[],
-  priorityDomains: readonly string[],
+  priorityDomains: readonly string[] = [],
 ): T[] {
   return [...sites].sort((a, b) => {
     const scoreDifference = b.verdict.score - a.verdict.score;

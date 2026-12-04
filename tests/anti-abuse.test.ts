@@ -294,7 +294,7 @@ describe('serveProbe & serveLeaderboard anti-abuse enforcement', () => {
   it('rate limits /api/leaderboard and sets CDN cache headers on success', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('', { status: 404 })));
     const limiter = createMemoryRateLimiter();
-    const env = { PQC_RL_LEADERBOARD_1M: '1' };
+    const env = { PQC_RL_LEADERBOARD_1M: '1', PQC_RANK_PRIORITY_DOMAINS: 'example.com,*.example.com' };
 
     const okRes = mockRes();
     await serveLeaderboard(
@@ -305,6 +305,7 @@ describe('serveProbe & serveLeaderboard anti-abuse enforcement', () => {
     );
     expect(okRes.res.statusCode).toBe(200);
     expect(okRes.headers.get('cache-control')).toContain('s-maxage=15');
+    expect('priorityDomains' in okRes.getJson()).toBe(false);
 
     const limitedRes = mockRes();
     await serveLeaderboard(

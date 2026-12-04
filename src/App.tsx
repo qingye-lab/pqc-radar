@@ -10,12 +10,15 @@ import { ToastBanner, type ToastState } from './components/Toast';
 import { track, trackPageView, type EventMap } from './lib/analytics';
 import { checkDomain } from './lib/api';
 import { rankingDayEnd, rankingDayStart, type LeaderboardResponse } from './shared/leaderboard';
+import { PERSONAL_SITE_DOMAIN } from './shared/links';
 import type { ProbeResult } from './shared/types';
 
 type AppMode = 'single' | 'battle';
 type ThemeMode = 'light' | 'dark';
 
-const QUICK_DOMAINS = ['cloudflare.com', 'github.com', 'qq.com'] as const;
+const DEFAULT_DOMAIN = PERSONAL_SITE_DOMAIN;
+const DEFAULT_RIVAL_DOMAIN = DEFAULT_DOMAIN === 'github.com' ? 'cloudflare.com' : 'github.com';
+const QUICK_DOMAINS = Array.from(new Set([DEFAULT_DOMAIN, 'github.com', 'qq.com']));
 
 const VALID_TABS = new Set<DetailTab>(['diagnosis', 'chain', 'upgrade']);
 const VALID_FILTERS = new Set<LeaderboardFilter>(['all', 'pqc', 'classical']);
@@ -50,7 +53,7 @@ export default function App() {
       : 'light'
   );
   const [mode, setMode] = useState<AppMode>('single');
-  const [domainInput, setDomainInput] = useState('cloudflare.com');
+  const [domainInput, setDomainInput] = useState(DEFAULT_DOMAIN);
   const [scanning, setScanning] = useState(false);
   const scanRequest = useRef<AbortController | null>(null);
   const [result, setResult] = useState<ProbeResult | null>(null);
@@ -67,8 +70,8 @@ export default function App() {
   );
 
   const [battlePair, setBattlePair] = useState<{ left: string; right: string }>({
-    left: 'cloudflare.com',
-    right: 'github.com',
+    left: DEFAULT_DOMAIN,
+    right: DEFAULT_RIVAL_DOMAIN,
   });
   const [battleAutoRunKey, setBattleAutoRunKey] = useState(0);
   const [battleSource, setBattleSource] = useState<EventMap['battle_run']['source']>('deep_link');
@@ -187,7 +190,7 @@ export default function App() {
     ) => {
       const cleaned = targetDomain.trim();
       if (!cleaned) {
-        setError('请输入公网域名，例如 cloudflare.com');
+        setError(`请输入公网域名，例如 ${DEFAULT_DOMAIN}`);
         inputRef.current?.focus();
         return;
       }
@@ -271,7 +274,7 @@ export default function App() {
         }
       }
 
-      void handleScan(domainParam || 'cloudflare.com', {
+      void handleScan(domainParam || DEFAULT_DOMAIN, {
         syncUrl: false,
         source: 'deep_link',
         trackEvent: Boolean(domainParam),
@@ -371,7 +374,7 @@ export default function App() {
   };
 
   const handleStartBattleFromDomain = useCallback((domain: string) => {
-    const rival = domain === 'cloudflare.com' ? 'github.com' : 'cloudflare.com';
+    const rival = domain === DEFAULT_DOMAIN ? DEFAULT_RIVAL_DOMAIN : DEFAULT_DOMAIN;
     cancelScan();
     setBattlePair({ left: domain, right: rival });
     setBattleSource('result_cta');

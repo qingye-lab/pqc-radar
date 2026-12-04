@@ -1,6 +1,8 @@
 import type { Grade } from '../shared/types';
 
+const DEFAULT_PROD_HOST = 'pqc.yanqing.li';
 const DEFAULT_UMAMI_ORIGIN = 'https://analytics.xflux.cc';
+const DEFAULT_UMAMI_WEBSITE_ID = '4f0f35e4-9916-460d-9544-8a70419b62d1';
 const OPT_OUT_KEY = 'pqc-radar:analytics';
 const UTM_KEYS = ['utm_source', 'utm_medium', 'utm_campaign'] as const;
 const MAX_EVENTS_PER_MINUTE = 60;
@@ -126,11 +128,12 @@ function parseAllowedDomains(raw: string | undefined): string[] {
 export function getAnalyticsConfig(
   env: Record<string, string | undefined> = import.meta.env as Record<string, string | undefined>
 ): AnalyticsConfig {
-  const websiteId = (env.VITE_UMAMI_WEBSITE_ID || '').trim();
+  const websiteId = (env.VITE_UMAMI_WEBSITE_ID ?? DEFAULT_UMAMI_WEBSITE_ID).trim();
   const origin = (env.VITE_UMAMI_ORIGIN || DEFAULT_UMAMI_ORIGIN).trim().replace(/\/+$/, '');
   const explicitEndpoint = (env.VITE_UMAMI_ENDPOINT || '').trim();
   const endpoint = explicitEndpoint || `${origin}/api/send`;
-  const allowedDomains = parseAllowedDomains(env.VITE_UMAMI_DOMAINS);
+  const parsedDomains = parseAllowedDomains(env.VITE_UMAMI_DOMAINS);
+  const allowedDomains = parsedDomains.length > 0 ? parsedDomains : [DEFAULT_PROD_HOST];
   return { websiteId, endpoint, allowedDomains };
 }
 

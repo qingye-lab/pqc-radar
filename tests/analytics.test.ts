@@ -95,11 +95,11 @@ describe('analytics privacy & gating', () => {
     });
   });
 
-  it('resolves default analytics.xflux.cc origin and custom endpoint override', () => {
-    expect(getAnalyticsConfig({ VITE_UMAMI_WEBSITE_ID: 'abc' })).toEqual({
-      websiteId: 'abc',
+  it('resolves built-in pqc.yanqing.li defaults and custom overrides', () => {
+    expect(getAnalyticsConfig({})).toEqual({
+      websiteId: '4f0f35e4-9916-460d-9544-8a70419b62d1',
       endpoint: 'https://analytics.xflux.cc/api/send',
-      allowedDomains: [],
+      allowedDomains: ['pqc.yanqing.li'],
     });
 
     expect(

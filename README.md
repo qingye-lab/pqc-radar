@@ -32,16 +32,17 @@ pnpm dev
 ```bash
 VITE_PERSONAL_SITE_URL=https://yanqing.li
 VITE_ITOOLS_URL=https://tools.yanqing.li
+VITE_SITE_URL=https://pqc.yanqing.li
 VITE_UMAMI_ORIGIN=https://analytics.xflux.cc
-VITE_UMAMI_WEBSITE_ID=<your-umami-website-id>
+VITE_UMAMI_WEBSITE_ID=4f0f35e4-9916-460d-9544-8a70419b62d1
 ```
 
 ## Umami 埋点监控
 
-内置轻量隐私优先的 Umami 客户端（`src/lib/analytics.ts`），配置 `VITE_UMAMI_WEBSITE_ID` 后自动启用：
+内置轻量隐私优先的 Umami 客户端（`src/lib/analytics.ts`），已默认绑定 `pqc.yanqing.li`（Website ID `4f0f35e4-9916-460d-9544-8a70419b62d1`），部署到正式域名后开箱即用：
 
-- **默认实例**：指向 `https://analytics.xflux.cc/api/send`（可通过 `VITE_UMAMI_ORIGIN` 或 `VITE_UMAMI_ENDPOINT` 覆盖，例如 Cloudflare 同源代理 `/_u/api/send`）。
-- **隐私与去噪**：自动屏蔽 `localhost` / 内网主机、遵循 DNT / GPC、忽略 `navigator.webdriver` 自动化流量、支持 `localStorage.setItem('pqc-radar:analytics', 'off')` 退出；上报 URL 自动剥离用户输入域名参数并保留 UTM 与模式标识。
+- **默认实例**：指向 `https://analytics.xflux.cc/api/send`（可通过 `VITE_UMAMI_ORIGIN` 或 `VITE_UMAMI_ENDPOINT` 覆盖）。
+- **隐私与去噪**：默认仅放行 `pqc.yanqing.li`（自动屏蔽 `localhost`、内网主机与 Vercel 预览域名），遵循 DNT / GPC、忽略 `navigator.webdriver` 自动化流量、支持 `localStorage.setItem('pqc-radar:analytics', 'off')` 退出；上报 URL 自动剥离用户输入域名参数并保留 UTM 与模式标识。
 - **核心事件**：页面访问（单域/对比）、`probe_scan`、`battle_run`、`poster_action`、`share_link`、`detail_tab`、`leaderboard_interact`、`theme_change`、`outbound_click`（个人站与工具站跳转），并内置前端单分钟 60 次事件上限与重复 PV 去重。
 
 ## 防刷与接口保护
@@ -78,7 +79,7 @@ VITE_UMAMI_WEBSITE_ID=<your-umami-website-id>
 
 Vercel 可通过集成 Upstash Redis 启用公开排行，使用集成自动注入的 `KV_REST_API_URL` 和 `KV_REST_API_TOKEN`，也可手动配置 `UPSTASH_REDIS_REST_URL` 和 `UPSTASH_REDIS_REST_TOKEN`。未配置或不可用时，可查看本次会话的检测排行。榜单的「查看」直接展开已存的协议、密钥交换、证书校验和检测时间，域名指向原网站。榜单浏览与展开结果均不发起新探测。
 
-同分默认优先展示 `yanqing.li` 和其子域名。通过 `PQC_RANK_PRIORITY_DOMAINS=yanqing.li,*.yanqing.li` 修改范围，精确域名只匹配自身，`*.example.com` 只匹配子域，空字符串停用优先。优先规则仅用于同分排序，分数较高的站点始终排在前面。热门榜自动拉取 Tranco 前 100 名，来源暂不可用时显示最近取得的榜单和发布日期，检测成绩仍仅展示 UTC 当天数据。
+同分优先排序仅在后端控制，默认不启用且不向前端暴露。如需配置，可通过环境变量 `PQC_RANK_PRIORITY_DOMAINS` 传入域名列表（支持逗号/空格分隔或 JSON 数组，如 `example.com,*.example.com`），精确域名只匹配自身，`*.example.com` 只匹配子域，留空关闭。优先规则仅用于同分排序，分数较高的站点始终排在前面。热门榜自动拉取 Tranco 前 100 名，来源暂不可用时显示最近取得的榜单和发布日期，检测成绩仍仅展示 UTC 当天数据。
 
 链接预览封面使用 Vercel 提供的公开域名。自定义部署域名可配置 `VITE_SITE_URL`，例如 `https://example.com`。
 

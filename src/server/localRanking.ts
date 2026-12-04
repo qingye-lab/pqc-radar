@@ -2,9 +2,9 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { rankingDayEnd, rankingDayStart, type RankedProbe } from '../shared/leaderboard';
-import { DEFAULT_RANK_PRIORITY_DOMAINS, orderRankedSites } from '../shared/rankingOrder';
 import { scoringVersionAt } from '../shared/scoringPolicy';
 import { RANK_CAPACITY, RANK_LIMIT, type RankingStore } from './ranking';
+import { orderRankedSites } from './rankingOrder';
 
 export function createLocalRanking(path: string): RankingStore & { close(): void } {
   mkdirSync(dirname(path), { recursive: true });
@@ -68,7 +68,7 @@ export function createLocalRanking(path: string): RankingStore & { close(): void
         throw error;
       }
     },
-    async list(priorityDomains = DEFAULT_RANK_PRIORITY_DOMAINS) {
+    async list(priorityDomains: readonly string[] = []) {
       const now = Date.now();
       const cutoff = rankingDayStart(now);
       purgeExpired(cutoff);
